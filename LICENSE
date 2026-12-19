@@ -1,0 +1,27 @@
+Wolper Source-Available License
+
+Copyright (c) 2026 Shiro (https://github.com/thprinkleth). All rights reserved.
+
+This code is published so that people can read it. No other right is granted.
+
+You may view this code, and fork it on GitHub to the extent GitHub's Terms of
+Service allow. Installing and running the packages the copyright holder
+publishes is not restricted by this license.
+
+Without the copyright holder's prior written permission, you may not:
+
+1. use this code or any part of it, in source or compiled form, in any
+   software, product or service, including your own builds of it;
+2. modify, adapt or translate it, or make works based on it;
+3. copy, distribute, publish, sublicense or sell it, or a build of it, whether
+   altered or not; or
+4. present it, or any work based on it, as your own, or remove or change this
+   notice or any copyright notice in it.
+
+Code by others in this repository keeps its own license, named beside it (for
+example in the folders under runtime/ext). Paladins and its names, art and data
+belong to their owners.
+
+THE CODE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY ARISING FROM THE CODE OR ITS USE.

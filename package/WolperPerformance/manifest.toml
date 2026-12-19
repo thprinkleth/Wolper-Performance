@@ -1,0 +1,12 @@
+[mod]
+id = "wolper-performance"
+name = "WOLPER Performance"
+icon = "icon.png"
+
+[[mod.authors]]
+name = "Shiro"
+link = "Discord @thprinkleth"
+
+[build]
+format = 3
+tool = "wolper"

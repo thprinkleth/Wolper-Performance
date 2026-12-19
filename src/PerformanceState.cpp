@@ -1,0 +1,125 @@
+#include "PerformanceState.h"
+
+#include <algorithm>
+
+#include "Features/PositionSmoothing.h"
+
+namespace PerformanceProduct {
+    State state;
+
+    // Minimal is only the dedicated cores, the option with by far the largest
+    // gain in testing. Recommended adds the options that change nothing the
+    // player sees and leave other programs alone, the HUD's redraw options
+    // among them; HUD, animation, and lighting rates stay at every frame in
+    // every profile. Maximum adds everything else that raises FPS: it moves
+    // the user's other programs, simplifies effects, and uses the faster
+    // allocator.
+    // No profile uses fast thread wake-up (worse lows in match records), the
+    // threading switches (no gain in testing), Modern display mode (lower
+    // input delay, not FPS), High priority (can stutter streams or Discord),
+    // or keeps textures loaded (doubles the game's memory).
+    BoostSettings BoostPreset(const BoostProfile profile) {
+        switch (profile) {
+            case BoostProfile::Minimal:
+                return {
+                    .dedicatedCore = true,
+                    .dedicatedRenderCore = true,
+                };
+            case BoostProfile::Recommended:
+                return {
+                    .dedicatedCore = true,
+                    .dedicatedRenderCore = true,
+                    .cacheCores = true,
+                    .hudAtScreenRate = true,
+                    .reuseUnchangedHud = true,
+                    .reuseHudPicture = true,
+                    .outOfSight = true,
+                    .memoryCleanup = MemoryCleanup::Smart,
+                    .gamePriority = GamePriority::AboveNormal,
+                    .fullSpeedInBackground = true,
+                    .gameScheduling = true,
+                    .backgroundUsageChecks = true,
+                    .fewerPopupChecks = true,
+                    .fewerBackgroundUpdates = true,
+                    .fewerHelperJobs = true,
+                    .scriptCallCache = true,
+                    .scriptVariables = true,
+                    .fasterControllerPolling = true,
+                    .fewerServerLookups = true,
+                    .fasterGpuSync = true,
+                    .d3d11StateCache = true,
+                    .spinLocks = true,
+                    .lowLatency = true,
+                };
+            case BoostProfile::Maximum:
+                return {
+                    .dedicatedCore = true,
+                    .dedicatedRenderCore = true,
+                    .cacheCores = true,
+                    .clearReservedCores = true,
+                    .hudAtScreenRate = true,
+                    .reuseUnchangedHud = true,
+                    .reuseHudPicture = true,
+                    .outOfSight = true,
+                    .ownHiddenBody = true,
+                    .ambientMapEffects = true,
+                    .stripVisualClutter = true,
+                    .skipDepthPrePass = true,
+                    .memoryCleanup = MemoryCleanup::Smart,
+                    .fastAllocator = true,
+                    .gamePriority = GamePriority::AboveNormal,
+                    .fullSpeedInBackground = true,
+                    .gameScheduling = true,
+                    .backgroundUsageChecks = true,
+                    .fewerPopupChecks = true,
+                    .fewerBackgroundUpdates = true,
+                    .fewerHelperJobs = true,
+                    .scriptCallCache = true,
+                    .scriptVariables = true,
+                    .fasterControllerPolling = true,
+                    .fewerServerLookups = true,
+                    .fasterGpuSync = true,
+                    .d3d11StateCache = true,
+                    .spinLocks = true,
+                    .lowLatency = true,
+                };
+            default:
+                return {};
+        }
+    }
+
+    float UpdatesPerSecond(const UpdateRate rate, const unsigned monitorHertz) {
+        constexpr unsigned kAssumedHertz = 60;
+        constexpr float kDivisors[] = {0.f, 1.f, 2.f, 4.f};
+        const float divisor = kDivisors[static_cast<int>(rate)];
+        if (divisor == 0.f) return 0.f;
+        return static_cast<float>(monitorHertz ? monitorHertz : kAssumedHertz) / divisor;
+    }
+
+    // What the hidden body's animation triggers, such as footsteps, then comes
+    // no later than it does at 120 FPS.
+    float HiddenBodyUpdatesPerSecond(const unsigned monitorHertz) {
+        constexpr unsigned kFewestUpdates = 120;
+        return static_cast<float>((std::max)(monitorHertz, kFewestUpdates));
+    }
+
+    float SmoothingSeconds(const Smoothing smoothing) {
+        constexpr float kShares[] = {1.f, 0.5f, 0.25f, 0.f};
+        return PositionSmoothing::GameSeconds * kShares[static_cast<int>(smoothing)];
+    }
+
+    BoostProfile SavedBoostProfile(const int value, const BoostProfile retired) {
+        switch (value) {
+            case 1:
+            case 2:
+                return retired;
+            case static_cast<int>(BoostProfile::Maximum):
+            case static_cast<int>(BoostProfile::Custom):
+            case static_cast<int>(BoostProfile::Recommended):
+            case static_cast<int>(BoostProfile::Minimal):
+                return static_cast<BoostProfile>(value);
+            default:
+                return BoostProfile::Off;
+        }
+    }
+} // namespace PerformanceProduct

@@ -1,0 +1,9 @@
+* text=auto
+*.cpp text eol=crlf
+*.h text eol=crlf
+*.hpp text eol=crlf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+*.png binary
+*.jpg binary
+*.lib binary
