@@ -22,6 +22,7 @@
 #include "src/Overlay/UiFeedback.h"
 #include "src/Overlay/UiWidgets.h"
 #include "src/PerformanceState.h"
+#include "src/State/StreamerMode.h"
 
 namespace {
     namespace Palette = OverlayMenuTheme::Palette;
@@ -648,6 +649,7 @@ namespace {
                 return "Respawned";
             case EventKind::Kill:
             case EventKind::Death:
+                if (StreamerMode::Enabled()) return e.kind == EventKind::Death ? "Died" : "Kill";
                 return e.detail;
         }
         return {};
