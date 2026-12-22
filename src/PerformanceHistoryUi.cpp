@@ -1209,10 +1209,16 @@ namespace {
         }
     }
 
-    // Names the lines of the timeline and the marks this match has. It wraps
-    // onto more lines as the width needs and takes its own space in the layout.
-    void TimelineKey(const Timeline& timeline, const float markSize) {
+    float TimelineMarkSize() {
+        return std::round(SmallFontSize() * 0.8f);
+    }
+
+    // Names the lines of the timeline and the marks this match has, over as
+    // many lines as `width` needs. Returns the height it takes; without
+    // `draw` it only measures that.
+    float TimelineKey(ImDrawList* draw, const Timeline& timeline, const ImVec2 origin, const float width) {
         const float smallSize = SmallFontSize();
+        const float markSize = TimelineMarkSize();
         struct Line {
             ImU32 color;
             const char* name;
@@ -1233,17 +1239,14 @@ namespace {
             {{0.0f, EventKind::Background, 0.0f, {}}, "In the background"},
         };
         const float lineHeight = smallSize + 4.0f;
-        const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        ImDrawList* draw = ImGui::GetWindowDrawList();
         float x = origin.x;
         float y = origin.y;
         for (const Line& line : lines) {
             const float lineWidth = std::round(markSize * 1.4f);
             const float middle = y + std::round(smallSize * 0.55f);
-            draw->AddLine(ImVec2(x, middle), ImVec2(x + lineWidth, middle), Faded(line.color), kLineThickness);
+            if (draw) draw->AddLine(ImVec2(x, middle), ImVec2(x + lineWidth, middle), Faded(line.color), kLineThickness);
             x += lineWidth + smallSize * 0.4f;
-            TextAt(draw, ImVec2(x, y), line.name, Palette::TextMuted, false, smallSize);
+            if (draw) TextAt(draw, ImVec2(x, y), line.name, Palette::TextMuted, false, smallSize);
             x += TextWidth(line.name, false, smallSize) + smallSize;
         }
         for (const Entry& entry : entries) {
@@ -1254,12 +1257,12 @@ namespace {
                 x = origin.x;
                 y += lineHeight;
             }
-            DrawEventMark(draw, entry.sample, ImVec2(x + markSize * 0.5f, y + smallSize), markSize);
+            if (draw) DrawEventMark(draw, entry.sample, ImVec2(x + markSize * 0.5f, y + smallSize), markSize);
             x += markSize + smallSize * 0.4f;
-            TextAt(draw, ImVec2(x, y), entry.name, Palette::TextMuted, false, smallSize);
+            if (draw) TextAt(draw, ImVec2(x, y), entry.name, Palette::TextMuted, false, smallSize);
             x += TextWidth(entry.name, false, smallSize) + smallSize;
         }
-        ImGui::Dummy(ImVec2(width, y + lineHeight - origin.y));
+        return y + lineHeight - origin.y;
     }
 
     // Header line of the timeline: its name with how to zoom behind a "?",
@@ -1358,7 +1361,9 @@ namespace {
     // Average FPS of each stretch of the match with the slowest frame of the
     // stretch on the same scale, the events underneath, and a zoom that a
     // drag picks. Zoomed out, each pixel shows the spread of its stretches.
-    void MatchTimeline(const Timeline& t, const float plotHeight) {
+    // The plot takes what its header, its times, and its key leave of `height`,
+    // and no less than fits a graph.
+    void MatchTimeline(const Timeline& t, const float height) {
         const std::size_t count = t.fps.size();
         if (count < 2 || t.seconds <= 0.0) {
             UiWidgets::Caption("No timeline was saved for this match.");
@@ -1366,15 +1371,20 @@ namespace {
         }
         const double bucket = t.seconds;
         const double total = static_cast<double>(count) * bucket;
+        const float bottom = ImGui::GetCursorScreenPos().y + height;
         TimelineHeader(total);
 
         const float smallSize = SmallFontSize();
         const float axisWidth = std::round(TextWidth("0000", false, smallSize) + 8.0f);
-        const float markSize = std::round(smallSize * 0.8f);
+        const float markSize = TimelineMarkSize();
         const float eventsHeight = markSize + 6.0f;
         const float timeHeight = smallSize + 4.0f;
         const float width = std::max(axisWidth + 1.0f, ImGui::GetContentRegionAvail().x);
         const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float keyGap = std::round(smallSize * 0.5f);
+        const float keyHeight = TimelineKey(nullptr, t, origin, width);
+        const float plotHeight = std::max(ImGui::GetFontSize() * 8.0f, std::floor(bottom - origin.y - eventsHeight - timeHeight - keyGap - keyHeight));
+        const float keyTop = origin.y + plotHeight + eventsHeight + timeHeight + keyGap;
         ImGui::InvisibleButton("##timeline", ImVec2(width, plotHeight + eventsHeight + timeHeight), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
         const bool hovered = ImGui::IsItemHovered();
         const bool active = ImGui::IsItemActive();
@@ -1390,6 +1400,9 @@ namespace {
             const bool zoomed = g_zoomEnd > g_zoomStart;
             TimelineInput(TimeAxis{plotLeft, plotRight, zoomed ? g_zoomStart : 0.0, zoomed ? g_zoomEnd : total}, total, hovered, active);
         }
+        TimelineKey(ImGui::GetWindowDrawList(), t, ImVec2(origin.x, keyTop), width);
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::Dummy(ImVec2(width, keyTop + keyHeight - origin.y));
         const bool zoomed = g_zoomEnd > g_zoomStart;
         const TimeAxis axis{plotLeft, plotRight, zoomed ? g_zoomStart : 0.0, zoomed ? g_zoomEnd : total};
         const double span = axis.end - axis.start;
@@ -1523,8 +1536,10 @@ namespace {
         MatchBoost(r);
     }
 
-    // Returns true when the player deleted the match.
-    bool MatchDetail(const Record& r, const float timelineHeight) {
+    // The timeline fills what is left of `height`. Returns true when the
+    // player deleted the match.
+    bool MatchDetail(const Record& r, const float height) {
+        const float bottom = ImGui::GetCursorScreenPos().y + height;
         const float blockGap = std::round(ImGui::GetFontSize() * 0.4f);
         const bool deleteMatch = MatchHeading(r);
         if (g_deleteFailed == r.finishedAt) UiWidgets::StatusLine(Tone::Danger, "Could not delete this match");
@@ -1532,8 +1547,7 @@ namespace {
         MatchFigures(r);
         ImGui::Dummy(ImVec2(0.0f, blockGap));
         if (const Timeline* timeline = TimelineOf(r)) {
-            MatchTimeline(*timeline, timelineHeight);
-            TimelineKey(*timeline, std::round(SmallFontSize() * 0.8f));
+            MatchTimeline(*timeline, bottom - ImGui::GetCursorScreenPos().y);
         } else {
             UiWidgets::Caption("No timeline was saved for this match.");
         }
@@ -1592,20 +1606,13 @@ namespace PerformanceHistoryUi {
         const bool threeColumns = width - listWidth - causesWidth - gap * 2.0f >= font * 32.0f;
         const float detailWidth = width - listWidth - gap - (threeColumns ? causesWidth + gap : 0.0f);
 
-        // Side by side, the three end above the dock where they can: the match's
-        // timeline takes the height the rest of it leaves, by its size on the
-        // frame before. Otherwise the list is as tall as the match beside it,
-        // and no taller than fits the page, so the whole of it can be on
-        // screen while it scrolls.
-        static float timelineHeight = 0.0f;
-        static float detailHeight = 0.0f;
-        static float aroundList = 0.0f;
+        // All three end above the dock. The heights come from the page alone:
+        // one read back from what was drawn is a frame old, and a graph that
+        // fills the rest would chase it.
         const float listTop = ImGui::GetCursorPosY();
-        const float room = ImGui::GetWindowSize().y - OverlayMenuTheme::Metrics::DockHeight - std::round(font * 0.8f) - listTop;
-        const float aroundTimeline = detailHeight - timelineHeight;
-        timelineHeight = threeColumns && detailHeight > 0.0f ? std::round(std::clamp(room - aroundTimeline, font * 8.0f, font * 20.0f)) : std::round(font * 12.0f);
-        const float fitting = threeColumns ? std::max(room, aroundTimeline + timelineHeight) : std::min(detailHeight, ImGui::GetWindowSize().y - font * 8.0f);
-        const float listHeight = std::max(font * 12.0f, fitting - aroundList);
+        const float room = std::max(font * 22.0f, ImGui::GetWindowSize().y - OverlayMenuTheme::Metrics::DockHeight - std::round(font * 0.8f) - (threeColumns ? listTop : 0.0f));
+        const float spacing = ImGui::GetStyle().ItemSpacing.y;
+        const float listHeight = room - SmallFontSize() - ImGui::GetFrameHeight() - spacing * 2.0f;
         char title[48];
         ImGui::BeginGroup();
         UiWidgets::SubHeader(ListTitle(matches.size(), title, sizeof(title)));
@@ -1614,18 +1621,16 @@ namespace PerformanceHistoryUi {
         MatchList(matches, selected, ImVec2(listWidth + kRowInset, listHeight));
         ListActions();
         ImGui::EndGroup();
-        aroundList = ImGui::GetItemRectSize().y - listHeight;
 
         ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + listWidth + gap, listTop));
         const float detailLeft = ImGui::GetCursorPosX();
         BeginPlainColumn("historyMatch", detailWidth);
-        const bool deleteMatch = MatchDetail(matches[selected], timelineHeight);
+        const bool deleteMatch = MatchDetail(matches[selected], room);
         if (!threeColumns) {
             ImGui::Dummy(ImVec2(0.0f, std::round(font * 1.1f)));
             MatchCauses(matches[selected]);
         }
         ImGui::EndChild();
-        detailHeight = ImGui::GetItemRectSize().y;
         if (threeColumns) {
             ImGui::SetCursorPos(ImVec2(detailLeft + detailWidth + gap, listTop));
             BeginPlainColumn("historyCauses", causesWidth);
