@@ -92,7 +92,18 @@ namespace MatchHistory {
             Json sites = Json::array();
             for (const SlowSite& site : slow.sites)
                 sites.push_back({{"leaf", site.leaf}, {"callers", site.callers}, {"samples", site.samples}, {"ms", Rounded(site.ms)}});
-            return {{"count", slow.count}, {"lostMs", Rounded(slow.lostMs)}, {"usualMs", Rounded(slow.usualMs)}, {"causes", std::move(causes)}, {"sites", std::move(sites)}};
+            Json object = {{"count", slow.count}, {"lostMs", Rounded(slow.lostMs)}, {"usualMs", Rounded(slow.usualMs)}, {"causes", std::move(causes)}, {"sites", std::move(sites)}};
+            if (slow.worst.ms > 0.0) object["worst"] = {{"kind", static_cast<int>(slow.worst.kind)}, {"module", slow.worst.module}, {"ms", Rounded(slow.worst.ms)}};
+            return object;
+        }
+
+        SlowCause ReadSlowCause(const Json& entry) {
+            SlowCause cause;
+            cause.kind = static_cast<SlowKind>(Integer(entry, "kind", 0, static_cast<int>(SlowKind::CleanUp)));
+            cause.module = Text(entry, "module");
+            cause.frames = Integer(entry, "frames", 0, INT_MAX);
+            cause.ms = Number(entry, "ms", 1e9);
+            return cause;
         }
 
         SlowFrames ReadSlowFrames(const Json& object) {
@@ -100,16 +111,12 @@ namespace MatchHistory {
             slow.count = Integer(object, "count", 0, INT_MAX);
             slow.lostMs = Number(object, "lostMs", 1e9);
             slow.usualMs = Number(object, "usualMs", 1e6);
+            if (const auto worst = object.find("worst"); worst != object.end() && worst->is_object()) slow.worst = ReadSlowCause(*worst);
             const auto causes = object.find("causes");
             if (causes == object.end() || !causes->is_array()) return slow;
             for (const Json& entry : *causes) {
                 if (!entry.is_object() || slow.causes.size() >= kSlowCauseLimit) break;
-                SlowCause cause;
-                cause.kind = static_cast<SlowKind>(Integer(entry, "kind", 0, static_cast<int>(SlowKind::CleanUp)));
-                cause.module = Text(entry, "module");
-                cause.frames = Integer(entry, "frames", 0, INT_MAX);
-                cause.ms = Number(entry, "ms", 1e9);
-                slow.causes.push_back(std::move(cause));
+                slow.causes.push_back(ReadSlowCause(entry));
             }
             return slow;
         }

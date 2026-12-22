@@ -133,6 +133,7 @@ namespace {
         int frames = 0;
         double lostMs = 0.0;
         double usualMs = 0.0;
+        MatchHistory::SlowCause worst;
     };
     Results g_results;
 
@@ -372,6 +373,10 @@ namespace {
             ++g_results.frames;
             g_results.lostMs += lost;
             g_results.usualMs = Milliseconds(usual);
+            if (const double whole = Milliseconds(length); whole > g_results.worst.ms) {
+                const MatchHistory::SlowCause& cause = CauseOf(placed[most]);
+                g_results.worst = {cause.kind, cause.module, 1, whole};
+            }
             for (int i = 0; i < count; ++i) {
                 MatchHistory::SlowCause& cause = CauseOf(placed[i]);
                 cause.ms += share;
@@ -680,6 +685,7 @@ namespace SlowFrameWatch {
         g_results.frames = 0;
         g_results.lostMs = 0.0;
         g_results.usualMs = 0.0;
+        g_results.worst = {};
     }
 
     MatchHistory::SlowFrames Collect() {
@@ -689,6 +695,7 @@ namespace SlowFrameWatch {
             result.count = g_results.frames;
             result.lostMs = g_results.lostMs;
             result.usualMs = g_results.usualMs;
+            result.worst = g_results.worst;
             for (const auto& [key, cause] : g_results.causes)
                 result.causes.push_back(cause);
             for (const auto& [key, site] : g_results.sites)

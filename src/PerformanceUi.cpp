@@ -203,8 +203,6 @@ namespace {
         UiWidgets::BeginSection("Match");
         SwitchRow("Ping", &state.showPing);
         ExpandedOnlySwitchRow("Ping details", &state.showPingStats, "Average, jitter, and worst.");
-        SwitchRow("Player updates", &state.showPlayerUpdates, "How often a second the server tells your game where moving players are.");
-        ExpandedOnlySwitchRow("Player update details", &state.showPlayerUpdateStats, "The player with the fewest updates, jitter, and how far updates move players from where your game had them.");
         SwitchRow("Match time", &state.showMatchTime);
         UiWidgets::EndSection();
 
@@ -1219,8 +1217,6 @@ namespace {
         &PerformanceProduct::State::showStability,
         &PerformanceProduct::State::showPing,
         &PerformanceProduct::State::showPingStats,
-        &PerformanceProduct::State::showPlayerUpdates,
-        &PerformanceProduct::State::showPlayerUpdateStats,
         &PerformanceProduct::State::showMatchTime,
         &PerformanceProduct::State::showCpu,
         &PerformanceProduct::State::showMemory,
@@ -1230,7 +1226,7 @@ namespace {
     };
     constexpr Readout kSimpleReadouts[] = {&PerformanceProduct::State::showFps, &PerformanceProduct::State::showPing};
     constexpr Readout kDetailedReadouts[] = {
-        &PerformanceProduct::State::showFps, &PerformanceProduct::State::showAverageFps, &PerformanceProduct::State::showOnePercentLow, &PerformanceProduct::State::showGraph, &PerformanceProduct::State::showPing, &PerformanceProduct::State::showPingStats, &PerformanceProduct::State::showPlayerUpdates, &PerformanceProduct::State::showPlayerUpdateStats,
+        &PerformanceProduct::State::showFps, &PerformanceProduct::State::showAverageFps, &PerformanceProduct::State::showOnePercentLow, &PerformanceProduct::State::showGraph, &PerformanceProduct::State::showPing, &PerformanceProduct::State::showPingStats,
     };
 
     enum StatsLayout {

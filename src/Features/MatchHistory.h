@@ -86,6 +86,9 @@ namespace MatchHistory {
         // Time beyond a usual frame, over all of them.
         double lostMs = 0.0;
         double usualMs = 0.0;
+        // The longest of them and what most of it went to; `ms` is its whole
+        // length, zero in matches saved without it.
+        SlowCause worst;
         // Largest first.
         std::vector<SlowCause> causes;
         // Largest first. Saved for analysis and not read back.

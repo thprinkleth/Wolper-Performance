@@ -30,7 +30,6 @@ set(WOLPER_PERFORMANCE_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/MoveReplication.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PerformanceMonitor.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PerformanceOverlay.cpp"
-    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PlayerUpdates.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PositionSmoothing.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ProcessorHold.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/SceneOptimizer.cpp"

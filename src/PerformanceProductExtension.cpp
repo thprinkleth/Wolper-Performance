@@ -30,7 +30,6 @@
 #include "Features/MoveReplication.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
-#include "Features/PlayerUpdates.h"
 #include "Features/PositionSmoothing.h"
 #include "Features/ProcessorHold.h"
 #include "Features/SceneOptimizer.h"
@@ -123,11 +122,9 @@ namespace {
         const auto& state = PerformanceProduct::state;
         FrameLimiter::Update(FrameRateLimit(state, update.inGame, update.foreground), boost.lowLatency, state.enabled && state.showGameTime && update.inGame, update.foreground);
         PositionSmoothing::Update(PerformanceProduct::SmoothingSeconds(state.positionSmoothing), update.matchStarted);
-        const bool playerUpdateStats = state.showPlayerUpdateStats && state.layout == PerformanceProduct::Layout::Expanded;
-        PlayerUpdates::Update(state.enabled && (state.showPlayerUpdates || playerUpdateStats), update.matchStarted);
         // Frames held back by the background limit are long on purpose.
         const bool fullSpeed = update.foreground || state.backgroundFrameRateLimit <= 0.0f;
-        SlowFrameWatch::Update(state.saveMatches && state.slowFrameCauses && fullSpeed && PerformanceMonitor::CountsMatchFrames());
+        SlowFrameWatch::Update(fullSpeed && PerformanceMonitor::CountsMatchFrames());
     }
 
     void OnPresent(const ProductPresentFrame* frame) {

@@ -662,7 +662,7 @@ namespace PerformanceMonitor {
         // Hands the match's statistics to the history. Matches too short to
         // say anything and Shooting Range sessions are skipped.
         void FinishMatchRecord(const bool completed) {
-            if (!PerformanceProduct::state.saveMatches || g_matchShootingRange || g_matchFrames.frameCount < kMinimumRecordFrames || g_matchFrames.totalSeconds < kMinimumRecordSeconds) return;
+            if (g_matchShootingRange || g_matchFrames.frameCount < kMinimumRecordFrames || g_matchFrames.totalSeconds < kMinimumRecordSeconds) return;
             const int targetFps = PerformanceProduct::state.targetFps;
             MatchHistory::Record record;
             record.finishedAt = static_cast<std::int64_t>(std::time(nullptr));
@@ -936,7 +936,6 @@ namespace PerformanceMonitor {
                     g_snapshot.maxPingMs = g_matchPing.maximum;
                 }
 
-                g_snapshot.playerUpdates = PlayerUpdates::Latest();
                 g_snapshot.currentPingMs = g_displayGame.pingMs;
                 g_snapshot.matchSeconds = g_displayGame.matchSeconds;
 

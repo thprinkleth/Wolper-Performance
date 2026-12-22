@@ -276,13 +276,6 @@ namespace {
                 AddMetric(metrics, count, "Ping", kDim, "%s", "--");
             }
         }
-        if (PerformanceProduct::state.showPlayerUpdates) {
-            if (snapshot.playerUpdates.known) {
-                AddMetric(metrics, count, "Updates", kText, "%.0f/s", snapshot.playerUpdates.perSecond);
-            } else {
-                AddMetric(metrics, count, "Updates", kDim, "%s", "--");
-            }
-        }
         return count;
     }
 
@@ -500,25 +493,13 @@ namespace {
 
         ImGui::PushFont(nullptr, kDetailFontSize);
         char value[160];
-        if (PerformanceProduct::state.showPingStats || PerformanceProduct::state.showPlayerUpdateStats || PerformanceProduct::state.showHitches) {
+        if (PerformanceProduct::state.showPingStats || PerformanceProduct::state.showHitches) {
             ImGui::Dummy(ImVec2(0.0f, 2.0f));
             DrawSectionTitle("Session");
         }
         if (PerformanceProduct::state.showPingStats) {
             std::snprintf(value, sizeof(value), "%.0f avg  %.1f jit  %d p95", snapshot.averagePingMs, snapshot.pingJitterMs, snapshot.p95PingMs);
             DrawDetailRow("Network", value, PingColor(snapshot.p95PingMs));
-        }
-        if (PerformanceProduct::state.showPlayerUpdateStats) {
-            const PlayerUpdates::Stats& updates = snapshot.playerUpdates;
-            if (updates.known) {
-                std::snprintf(value, sizeof(value), "%.0f low  %.1f jit", updates.lowestPerSecond, updates.jitterMs);
-                DrawDetailRow("Updates", value, kText);
-                std::snprintf(value, sizeof(value), "%.0f avg  %.0f max", updates.correction, updates.largestCorrection);
-                DrawDetailRow("Corrections", value, kText);
-            } else {
-                DrawDetailRow("Updates", "--", kDim);
-                DrawDetailRow("Corrections", "--", kDim);
-            }
         }
         if (PerformanceProduct::state.showHitches) {
             std::snprintf(value, sizeof(value), "%d %d %d  33/50/100", snapshot.hitch33Count, snapshot.hitch50Count, snapshot.hitch100Count);

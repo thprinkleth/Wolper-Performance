@@ -228,18 +228,21 @@ namespace PerformanceProduct {
     inline constexpr float MinFrameRateLimit = 60.0f;
     inline constexpr float MaxFrameRateLimit = 1500.0f;
 
-    // Lines of the History view's graph.
-    struct HistorySeries {
-        bool averageFps = true;
-        bool onePercentLow = true;
-        bool pointOnePercentLow = true;
-        bool worstFrame = false;
-        bool hitches = true;
-        bool stability = false;
-        bool ping = false;
-        bool memory = false;
-        // The strip of Boost profiles under the lines.
-        bool boost = true;
+    // What the History view's graph compares the saved matches by.
+    enum class HistoryMetric : int {
+        Fps = 0,
+        WorstFrame = 1,
+        Hitches = 2,
+        Stability = 3,
+        Ping = 4,
+        Memory = 5,
+    };
+
+    // How many of the newest matches that graph shows.
+    enum class HistoryRange : int {
+        Last30 = 0,
+        Last100 = 1,
+        All = 2,
     };
 
     struct State {
@@ -268,10 +271,6 @@ namespace PerformanceProduct {
 
         bool showPing = true;
         bool showPingStats = false;
-        // Position updates a second the server sends for other players, and
-        // on the expanded panel the slowest player, jitter, and corrections.
-        bool showPlayerUpdates = false;
-        bool showPlayerUpdateStats = false;
         bool showMatchTime = false;
 
         bool showCpu = false;
@@ -298,11 +297,8 @@ namespace PerformanceProduct {
         // how fast the game runs.
         Smoothing positionSmoothing = Smoothing::Half;
 
-        // Each finished match is saved for the History view.
-        bool saveMatches = true;
-        // A saved match also says what its slow frames were spent on.
-        bool slowFrameCauses = true;
-        HistorySeries history;
+        HistoryMetric historyMetric = HistoryMetric::Fps;
+        HistoryRange historyRange = HistoryRange::Last30;
     };
 
     extern State state;

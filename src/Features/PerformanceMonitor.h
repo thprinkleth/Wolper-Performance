@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <string>
 
-#include "PlayerUpdates.h"
 #include "src/Runtime/ProductExtension.h"
 
 namespace PerformanceMonitor {
@@ -38,7 +37,6 @@ namespace PerformanceMonitor {
         double pingJitterMs = 0.0;
         int p95PingMs = 0;
         int maxPingMs = 0;
-        PlayerUpdates::Stats playerUpdates;
 
         int matchSeconds = 0;
 
