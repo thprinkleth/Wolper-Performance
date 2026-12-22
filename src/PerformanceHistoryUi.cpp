@@ -454,6 +454,7 @@ namespace {
         if (b.lightingRate != PerformanceProduct::UpdateRate::EveryFrame) parts.push_back(std::string("other characters' lighting ") + RateText(b.lightingRate));
         if (b.outOfSight) parts.push_back("things out of sight 30 times a second");
         if (b.ownHiddenBody) parts.push_back("own hidden body once per screen refresh");
+        if (b.reuseBounds) parts.push_back("fewer size checks");
         if (b.ambientMapEffects) parts.push_back("decorative map effects 15 times a second");
         if (b.stripVisualClutter) parts.push_back("visual clutter stripped");
         if (b.skipDepthPrePass) parts.push_back("depth pre-pass skipped");
@@ -475,8 +476,10 @@ namespace {
         if (b.gamePriority != PerformanceProduct::GamePriority::Default) parts.push_back(b.gamePriority == PerformanceProduct::GamePriority::High ? "high priority" : "above normal priority");
         if (b.fullSpeedInBackground) parts.push_back("full speed in the background");
         if (b.gameScheduling) parts.push_back("priority game scheduling");
+        if (b.holdProcessor) parts.push_back("holds the CPU");
         if (b.backgroundUsageChecks) parts.push_back("usage checks in the background");
         if (b.fewerPopupChecks) parts.push_back("fewer typing pop-up checks");
+        if (b.fewerMouseMessages) parts.push_back("fewer mouse messages");
         if (b.fewerBackgroundUpdates) parts.push_back("fewer background updates");
         if (b.fewerHelperJobs) parts.push_back("fewer helper-thread jobs");
         if (b.scriptCallCache) parts.push_back("faster script calls");
@@ -486,6 +489,7 @@ namespace {
         if (b.fasterGpuSync) parts.push_back("faster graphics sync");
         if (b.d3d11StateCache) parts.push_back("DirectX 11 state cache");
         if (b.spinLocks) parts.push_back("faster thread locks");
+        if (b.renderHandOff) parts.push_back("faster render hand-off");
         if (b.flipPresentation) parts.push_back("modern display mode");
         if (b.lowLatency) parts.push_back("low latency mode");
         if (b.asyncTick != PerformanceProduct::EngineSwitch::GameDefault) parts.push_back(b.asyncTick == PerformanceProduct::EngineSwitch::On ? "parallel game updates on" : "parallel game updates off");
@@ -532,6 +536,39 @@ namespace {
         return true;
     }
 
+    std::string SlowCauseText(const MatchHistory::SlowCause& cause) {
+        using MatchHistory::SlowKind;
+        if (cause.kind == SlowKind::CleanUp) return "Memory clean-up";
+        std::string who = "The game";
+        if (!cause.module.empty()) who = cause.module.substr(0, cause.module.rfind('.'));
+        switch (cause.kind) {
+            case SlowKind::WindowsInput:
+                return who + " waiting on Windows input";
+            case SlowKind::Waiting:
+                return who + " waiting";
+            case SlowKind::Files:
+                return who + " using files";
+            case SlowKind::WindowsMemory:
+                return who + " getting memory from Windows";
+            default:
+                return who + " working";
+        }
+    }
+
+    // The slow frames' count and cost, then the largest causes by their share
+    // of that cost.
+    std::string SlowFrameSummary(const MatchHistory::SlowFrames& slow) {
+        constexpr std::size_t kShownCauses = 4;
+        char text[96];
+        std::snprintf(text, sizeof(text), "%d slow frames cost %.1f s", slow.count, slow.lostMs / 1000.0);
+        std::string summary = text;
+        for (std::size_t i = 0; i < slow.causes.size() && i < kShownCauses; ++i) {
+            std::snprintf(text, sizeof(text), " %.0f%%", slow.causes[i].ms / slow.lostMs * 100.0);
+            summary += "  /  " + SlowCauseText(slow.causes[i]) + text;
+        }
+        return summary;
+    }
+
     void MatchSummary(const Record& r) {
         std::string detail = (r.map.empty() ? "Map unknown" : r.map) + "  /  " + (r.champion.empty() ? "Champion unknown" : r.champion) + "  /  " + Duration(r.matchSeconds);
         if (!r.completed) detail += "  /  Left early";
@@ -541,6 +578,7 @@ namespace {
         char stats[256];
         std::snprintf(stats, sizeof(stats), "Average %.0f FPS%s  /  1%% low %.0f  /  0.1%% low %.0f  /  Worst frame %.0f ms  /  %d hitches  /  Ping %.0f ms  /  Memory %.1f GB peak", r.averageFps, highest, r.onePercentLow, r.pointOnePercentLow, r.worstFrameMs, r.hitch33Count, r.averagePingMs, r.peakMemoryMb / 1024.0);
         UiWidgets::Caption(stats);
+        if (r.slowFrames.count > 0 && r.slowFrames.lostMs > 0.0) UiWidgets::Caption(SlowFrameSummary(r.slowFrames).c_str());
         UiWidgets::Caption(BoostSummary(r).c_str());
     }
 
@@ -1040,6 +1078,10 @@ namespace PerformanceHistoryUi {
     void Render() {
         UiWidgets::BeginSection("Saving");
         UiWidgets::SwitchRow("Save matches", &PerformanceProduct::state.saveMatches, "Short matches and the shooting range are skipped.");
+        if (OverlayMenuTheme::BeginReveal("slowFrames", PerformanceProduct::state.saveMatches)) {
+            UiWidgets::SwitchRow("Note what slows frames down", &PerformanceProduct::state.slowFrameCauses, "Saves what the game was busy with during each slow frame. Frames of usual length are left alone.");
+            OverlayMenuTheme::EndReveal();
+        }
         UiWidgets::EndSection();
 
         const std::vector<Record>& matches = MatchHistory::Matches();

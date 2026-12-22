@@ -14,16 +14,13 @@
 namespace {
     using FrameLimiter::LowLatencyStatus;
 
-    // FEngineLoop::Tick(FEngineLoop* this) at 0x140d1c340: runs once at the
-    // very top of each game frame before message pumping, DirectInput mouse
-    // polling, and world tick. Pacing here instead of right before Present
-    // eliminates up to a full frame of input-to-photon latency.
-    constexpr char kEngineTickPattern[] = "40 55 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00 48 C7 45 A0 FE FF FF FF 48 89 9C 24 D8 00 00 00 0F 29 74 24 70 4C 8B F1 C7 45 40 01 00 00 00";
-    using EngineTickFn = void (*)(void*);
-
     // FFrameEndSync::Sync(FFrameEndSync* this, UBOOL bAllowOneFrameThreadLag)
-    // at 0x140d1c0f0: the last call of FEngineLoop::Tick, where the game
-    // thread waits for the render thread before it starts the next frame.
+    // at 0x140d1c0f0, called once near the end of FEngineLoop::Tick: the game
+    // thread waits for the render thread, then takes the window messages with
+    // the key presses out of the queue (0x140d1cc9f), and the next tick polls
+    // the mouse and runs the world. A wait right after the sync therefore
+    // comes before all of the next frame's input; one at the top of the tick
+    // would hold every key press back by its length.
     constexpr char kFrameEndSyncPattern[] = "40 55 56 57 48 83 EC 70 48 C7 44 24 20 FE FF FF FF 48 89 9C 24 98 00 00 00 8B EA 48 8B D9 48 63 41 10 48 8B 0C C1 48 8B 01 FF 50 18";
     using FrameEndSyncFn = void (*)(void*, int);
 
@@ -50,21 +47,23 @@ namespace {
     std::atomic<bool> g_lowLatency{false};
     std::atomic<bool> g_measureGameTime{false};
     std::atomic<bool> g_foreground{true};
-    std::atomic<bool> g_engineTickHooked{false};
+    std::atomic<bool> g_pacesOnGameThread{false};
     std::atomic<double> g_gameTimeMs{0.0};
     std::atomic<double> g_inputWaitMs{0.0};
     std::atomic<bool> g_runsInStep{false};
     std::atomic<LowLatencyStatus> g_lowLatencyStatus{LowLatencyStatus::Off};
 
-    EngineTickFn g_originalEngineTick = nullptr;
-    bool g_hookAttempted = false;
-
     // Game thread only.
     FrameEndSyncFn g_originalFrameEndSync = nullptr;
     bool g_syncHookAttempted = false;
     bool g_syncHooked = false;
-    bool g_timeSync = false;
+    // Whether the frame-end hook has anything to do.
+    bool g_active = false;
     std::int64_t g_syncTicks = 0;
+    // When the waits before the current frame ended, or zero before the
+    // first paced frame, and how long its low latency wait was.
+    std::int64_t g_frameStart = 0;
+    std::int64_t g_waited = 0;
     // What the game asked of the last frame-end sync, and what it got.
     bool g_lagRequested = true;
     bool g_threadLag = true;
@@ -228,8 +227,39 @@ namespace {
         g_slackWait = SlackWaitFor(g_budget - g_slowestGame);
     }
 
+    // Ends the frame whose work took `gameTicks` and waits out what the next
+    // one has to wait, before any of its input is read.
+    void PaceNextFrame(const std::int64_t gameTicks) {
+        const bool lowLatency = g_lowLatency.load(std::memory_order_relaxed);
+        if (lowLatency || g_measureGameTime.load(std::memory_order_relaxed)) {
+            const double activeMs = static_cast<double>(gameTicks) * 1000.0 / static_cast<double>(Frequency());
+            if (activeMs > 0.0 && activeMs < 500.0) {
+                g_smoothedGameMs = g_smoothedGameMs <= 0.0 ? activeMs : g_smoothedGameMs + (activeMs - g_smoothedGameMs) * 0.15;
+                g_gameTimeMs.store(g_smoothedGameMs, std::memory_order_relaxed);
+            }
+        }
+
+        if (lowLatency && g_foreground.load(std::memory_order_relaxed) && !DuringStartup()) {
+            UpdatePacing(g_waited, gameTicks);
+            const double waitedMs = static_cast<double>(g_waited) * 1000.0 / static_cast<double>(Frequency());
+            const double shownMs = g_inputWaitMs.load(std::memory_order_relaxed);
+            g_inputWaitMs.store(shownMs + (waitedMs - shownMs) * 0.15, std::memory_order_relaxed);
+            g_runsInStep.store(g_inStep, std::memory_order_relaxed);
+            g_waited = g_slackWait >= TicksFromMicroseconds(kMinSlackWaitMicroseconds) ? g_slackWait : 0;
+            if (g_waited > 0) WaitUntil(Now() + g_waited);
+        } else {
+            g_slackWait = 0;
+            g_waited = 0;
+            g_inStep = false;
+            g_inputWaitMs.store(0.0, std::memory_order_relaxed);
+            g_runsInStep.store(false, std::memory_order_relaxed);
+        }
+        PaceFrameRate(g_targetFramesPerSecond.load(std::memory_order_relaxed));
+    }
+
     void HookedFrameEndSync(void* frameEndSync, const int allowOneFrameThreadLag) {
-        if (!g_timeSync) {
+        if (!g_active) {
+            g_frameStart = 0;
             g_originalFrameEndSync(frameEndSync, allowOneFrameThreadLag);
             return;
         }
@@ -238,57 +268,9 @@ namespace {
         const std::int64_t start = Now();
         g_originalFrameEndSync(frameEndSync, g_threadLag ? allowOneFrameThreadLag : 0);
         g_syncTicks = Now() - start;
-    }
-
-    void HookedEngineTick(void* engineLoop) {
-        const bool lowLatency = g_lowLatency.load(std::memory_order_relaxed);
-        const unsigned targetFps = g_targetFramesPerSecond.load(std::memory_order_relaxed);
-        const bool paceSlack = lowLatency && g_foreground.load(std::memory_order_relaxed) && !DuringStartup();
-
-        std::int64_t waited = 0;
-        if (paceSlack && g_slackWait >= TicksFromMicroseconds(kMinSlackWaitMicroseconds)) {
-            waited = g_slackWait;
-            WaitUntil(Now() + waited);
-        }
-        if (targetFps > 0) PaceFrameRate(targetFps);
-
-        const bool measure = lowLatency || g_measureGameTime.load(std::memory_order_relaxed);
-        g_syncTicks = 0;
-        const std::int64_t start = measure ? Now() : 0;
-        g_originalEngineTick(engineLoop);
-        const std::int64_t gameTicks = measure ? Now() - start - g_syncTicks : 0;
-        if (measure) {
-            const double activeMs = static_cast<double>(gameTicks) * 1000.0 / static_cast<double>(Frequency());
-            if (activeMs > 0.0 && activeMs < 500.0) {
-                g_smoothedGameMs = g_smoothedGameMs <= 0.0 ? activeMs : g_smoothedGameMs + (activeMs - g_smoothedGameMs) * 0.15;
-                g_gameTimeMs.store(g_smoothedGameMs, std::memory_order_relaxed);
-            }
-        }
-        if (!paceSlack) {
-            g_slackWait = 0;
-            g_inStep = false;
-            g_inputWaitMs.store(0.0, std::memory_order_relaxed);
-            g_runsInStep.store(false, std::memory_order_relaxed);
-            return;
-        }
-
-        UpdatePacing(waited, gameTicks);
-        const double waitedMs = static_cast<double>(waited) * 1000.0 / static_cast<double>(Frequency());
-        const double shownMs = g_inputWaitMs.load(std::memory_order_relaxed);
-        g_inputWaitMs.store(shownMs + (waitedMs - shownMs) * 0.15, std::memory_order_relaxed);
-        g_runsInStep.store(g_inStep, std::memory_order_relaxed);
-    }
-
-    bool EnsureEngineTickHook() {
-        if (g_hookAttempted) return g_engineTickHooked.load(std::memory_order_relaxed);
-        g_hookAttempted = true;
-        g_originalEngineTick = reinterpret_cast<EngineTickFn>(ModuleScanner::FindPattern(kEngineTickPattern, L"Paladins.exe"));
-        if (!g_originalEngineTick) return false;
-        DetourTransaction transaction("Performance frame pacer", DetourTransaction::Threads::All);
-        transaction.Attach(&g_originalEngineTick, HookedEngineTick);
-        const bool hooked = transaction.Commit();
-        g_engineTickHooked.store(hooked, std::memory_order_release);
-        return hooked;
+        // The first paced frame has no start to measure from.
+        PaceNextFrame(g_frameStart ? start - g_frameStart : 0);
+        g_frameStart = Now();
     }
 
     bool EnsureFrameEndSyncHook() {
@@ -296,9 +278,10 @@ namespace {
         g_syncHookAttempted = true;
         g_originalFrameEndSync = reinterpret_cast<FrameEndSyncFn>(ModuleScanner::FindPattern(kFrameEndSyncPattern, L"Paladins.exe"));
         if (!g_originalFrameEndSync) return false;
-        DetourTransaction transaction("Performance frame end sync", DetourTransaction::Threads::All);
+        DetourTransaction transaction("Performance frame pacer", DetourTransaction::Threads::All);
         transaction.Attach(&g_originalFrameEndSync, HookedFrameEndSync);
         g_syncHooked = transaction.Commit();
+        g_pacesOnGameThread.store(g_syncHooked, std::memory_order_release);
         return g_syncHooked;
     }
 } // namespace
@@ -311,18 +294,17 @@ namespace FrameLimiter {
         g_foreground.store(foreground, std::memory_order_relaxed);
 
         const bool timeSync = lowLatency || measureGameTime;
-        const bool hooked = (framesPerSecond > 0 || timeSync) && EnsureEngineTickHook();
-        g_timeSync = hooked && timeSync && EnsureFrameEndSyncHook();
+        g_active = (framesPerSecond > 0 || timeSync) && EnsureFrameEndSyncHook();
         if (!timeSync) {
             g_gameTimeMs.store(0.0, std::memory_order_relaxed);
         }
-        g_lowLatencyStatus.store(!lowLatency ? LowLatencyStatus::Off : g_timeSync ? LowLatencyStatus::Active : LowLatencyStatus::Unsupported, std::memory_order_relaxed);
+        g_lowLatencyStatus.store(!lowLatency ? LowLatencyStatus::Off : g_active ? LowLatencyStatus::Active : LowLatencyStatus::Unsupported, std::memory_order_relaxed);
     }
 
     void OnPresent() {
-        // When FEngineLoop::Tick is hooked, pacing runs on the game thread
+        // With the frame-end sync hooked, pacing runs on the game thread
         // before input sampling; this path only activates as a fallback.
-        if (g_engineTickHooked.load(std::memory_order_acquire)) return;
+        if (g_pacesOnGameThread.load(std::memory_order_acquire)) return;
         PaceFrameRate(g_targetFramesPerSecond.load(std::memory_order_relaxed));
     }
 

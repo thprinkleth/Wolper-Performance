@@ -23,6 +23,7 @@
 #include "FrameLimiter.h"
 #include "GpuTimer.h"
 #include "MatchHistory.h"
+#include "SlowFrameWatch.h"
 #include "src/State/OverlayState.h"
 #include "src/PerformanceState.h"
 #include "src/Hooks/HookRuntime.h"
@@ -312,6 +313,8 @@ namespace PerformanceMonitor {
         double g_heldSeconds = 0.0;
         // Frames presented earlier do not count.
         Clock::time_point g_countFrom;
+        // For other threads.
+        std::atomic<bool> g_countsMatchFrames{false};
         bool g_roundOver = false;
         Clock::time_point g_nextForegroundCheck{};
         bool g_cachedForeground = false;
@@ -653,6 +656,7 @@ namespace PerformanceMonitor {
             g_lastSeenBoostProfile = g_matchBoostProfile;
             g_lastSeenBoost = g_matchBoost;
             g_matchBoostChanged = false;
+            SlowFrameWatch::Restart();
         }
 
         // Hands the match's statistics to the history. Matches too short to
@@ -687,6 +691,7 @@ namespace PerformanceMonitor {
             record.boostProfile = g_matchBoostProfile;
             record.boost = g_matchBoost;
             record.boostChanged = g_matchBoostChanged || PerformanceProduct::state.boost != g_matchBoost || PerformanceProduct::state.boostProfile != g_matchBoostProfile;
+            record.slowFrames = SlowFrameWatch::Collect();
             // A last stretch of at least half a bucket still counts.
             if (g_timelineBucket.seconds >= MatchHistory::TimelineBucketSeconds * 0.5) PushTimelineBucket();
             MatchHistory::Timeline timeline;
@@ -1196,6 +1201,8 @@ namespace PerformanceMonitor {
         }
         CountHeldFrames(now);
         g_wasForeground = foreground;
+        const bool countsFrames = g_matchActive && !g_roundOver && now >= g_countFrom;
+        if (countsFrames != g_countsMatchFrames.load(std::memory_order_relaxed)) g_countsMatchFrames.store(countsFrames, std::memory_order_relaxed);
 
         UpdateSystemStatistics(frame, now);
         UpdateSnapshot(now, validMatchFrame ? frameSeconds : 0.0, foreground);
@@ -1204,6 +1211,10 @@ namespace PerformanceMonitor {
     void OnResize() {
         g_lastSystemRefresh = {};
         g_displayMetadataDirty = true;
+    }
+
+    bool CountsMatchFrames() {
+        return g_countsMatchFrames.load(std::memory_order_relaxed);
     }
 
     void RestartMatchStatistics() {

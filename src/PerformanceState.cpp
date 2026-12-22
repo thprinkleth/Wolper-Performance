@@ -34,10 +34,12 @@ namespace PerformanceProduct {
                     .reuseUnchangedHud = true,
                     .reuseHudPicture = true,
                     .outOfSight = true,
+                    .reuseBounds = true,
                     .memoryCleanup = MemoryCleanup::Smart,
                     .gamePriority = GamePriority::AboveNormal,
                     .fullSpeedInBackground = true,
                     .gameScheduling = true,
+                    .holdProcessor = true,
                     .backgroundUsageChecks = true,
                     .fewerPopupChecks = true,
                     .fewerBackgroundUpdates = true,
@@ -49,6 +51,7 @@ namespace PerformanceProduct {
                     .fasterGpuSync = true,
                     .d3d11StateCache = true,
                     .spinLocks = true,
+                    .renderHandOff = true,
                     .lowLatency = true,
                 };
             case BoostProfile::Maximum:
@@ -62,6 +65,7 @@ namespace PerformanceProduct {
                     .reuseHudPicture = true,
                     .outOfSight = true,
                     .ownHiddenBody = true,
+                    .reuseBounds = true,
                     .ambientMapEffects = true,
                     .stripVisualClutter = true,
                     .skipDepthPrePass = true,
@@ -70,6 +74,7 @@ namespace PerformanceProduct {
                     .gamePriority = GamePriority::AboveNormal,
                     .fullSpeedInBackground = true,
                     .gameScheduling = true,
+                    .holdProcessor = true,
                     .backgroundUsageChecks = true,
                     .fewerPopupChecks = true,
                     .fewerBackgroundUpdates = true,
@@ -81,6 +86,7 @@ namespace PerformanceProduct {
                     .fasterGpuSync = true,
                     .d3d11StateCache = true,
                     .spinLocks = true,
+                    .renderHandOff = true,
                     .lowLatency = true,
                 };
             default:

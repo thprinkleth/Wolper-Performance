@@ -50,6 +50,48 @@ namespace MatchHistory {
         std::vector<Event> events;
     };
 
+    // What the game thread was doing while a frame ran long.
+    enum class SlowKind : int {
+        Working = 0,
+        // Inside a Windows input or window call.
+        WindowsInput = 1,
+        Waiting = 2,
+        Files = 3,
+        // Asking Windows for memory or giving it back.
+        WindowsMemory = 4,
+        // The game's own memory clean-up.
+        CleanUp = 5,
+    };
+
+    struct SlowCause {
+        SlowKind kind = SlowKind::Working;
+        // File name of the module the time belongs to; empty for the game.
+        std::string module;
+        int frames = 0;
+        // Time beyond a usual frame.
+        double ms = 0.0;
+    };
+
+    // One place in the code that slow frames were seen at.
+    struct SlowSite {
+        std::string leaf;
+        // The nearest callers outside Windows, innermost first.
+        std::vector<std::string> callers;
+        int samples = 0;
+        double ms = 0.0;
+    };
+
+    struct SlowFrames {
+        int count = 0;
+        // Time beyond a usual frame, over all of them.
+        double lostMs = 0.0;
+        double usualMs = 0.0;
+        // Largest first.
+        std::vector<SlowCause> causes;
+        // Largest first. Saved for analysis and not read back.
+        std::vector<SlowSite> sites;
+    };
+
     struct Record {
         // UTC Unix seconds.
         std::int64_t finishedAt = 0;
@@ -85,6 +127,8 @@ namespace MatchHistory {
         PerformanceProduct::BoostSettings boost;
         // The Boost options changed while the match ran.
         bool boostChanged = false;
+        // Empty in matches saved without it.
+        SlowFrames slowFrames;
         // The summary file this record was read from; empty before it is saved.
         std::filesystem::path file;
     };

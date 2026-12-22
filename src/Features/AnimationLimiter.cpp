@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <intrin.h>
 #include <iterator>
 #include <windows.h>
 
@@ -99,10 +102,195 @@ namespace {
         g_originalTick(mesh, delta);
     }
 
+    // ==================== Bounds of meshes that kept their pose ====================
+    // Whenever a skeletal mesh moves, the engine works its bounds out again
+    // from every body of its physics asset: 4% of the game thread in a match,
+    // for every character on every frame. A mesh that has not been animated,
+    // turned, or scaled since keeps its shape, so its bounds only move with
+    // it: the last box is carried along with the mesh, and worked out again
+    // after kBoundsSeconds at the latest.
+    using UpdateBounds = void (*)(USkeletalMeshComponent*);
+
+    constexpr char kUpdateBoundsPattern[] = "40 55 53 48 8D 6C 24 B8 48 81 EC 48 01 00 00 48 8B D9 48 8B 0D ? ? ? ? E8 ? ? ? ? 85 C0 74 1F 83 BB E4 04 00 00 05 7E 16 48 8B 43 78 48 85 C0 74 0D 80 B8 BC 00 00 00 0A 0F 84";
+    constexpr double kBoundsSeconds = 1.0 / 30.0;
+    constexpr int kBoundsSlotBits = 11;
+    constexpr std::size_t kSampledBones = 8;
+    constexpr std::uint64_t kMix = 0x9E3779B97F4A7C15ull;
+    static_assert(sizeof(FBoneAtom) == 4 * sizeof(std::uint64_t));
+    static_assert(offsetof(USkeletalMeshComponent, Bounds) == 0xA0);
+    static_assert(offsetof(USkeletalMeshComponent, LocalToWorld) == 0xD0);
+    static_assert(offsetof(USkeletalMeshComponent, ParentAnimComponent) == 0x3A8);
+    static_assert(offsetof(FMatrix, WPlane) == 12 * sizeof(float));
+
+    // One per mesh, found by its address; two meshes that share a slot take
+    // it from each other and get the engine's bounds. Ticks and bounds
+    // updates run on the game thread and on its helpers.
+    struct alignas(64) PoseBounds {
+        std::atomic_flag busy;
+        const USkeletalMeshComponent* mesh = nullptr;
+        // A new number whenever the mesh is animated or takes the slot.
+        std::uint64_t pose = 0;
+        // The mesh's pose, and that of the mesh whose bones it follows, that
+        // the box below was worked out for; zero for none.
+        std::uint64_t boxPose = 0;
+        std::uint64_t boxParentPose = 0;
+        // The followed mesh's pose at this mesh's last animated tick.
+        std::uint64_t tickParentPose = 0;
+        // BoundsInputs the box was worked out from.
+        std::uint64_t inputs = 0;
+        double seconds = 0.0;
+        // Bounds origin from the mesh's position.
+        float offset[3]{};
+        FVector extent{};
+        float radius = 0.f;
+        // The mesh's turn and scale the box was worked out for.
+        float axes[12]{};
+    };
+
+    class SlotLock {
+    public:
+        explicit SlotLock(PoseBounds& slot) : slot_(slot) {
+            while (slot_.busy.test_and_set(std::memory_order_acquire))
+                _mm_pause();
+        }
+        ~SlotLock() {
+            slot_.busy.clear(std::memory_order_release);
+        }
+        SlotLock(const SlotLock&) = delete;
+        SlotLock& operator=(const SlotLock&) = delete;
+
+    private:
+        PoseBounds& slot_;
+    };
+
+    UpdateBounds g_originalUpdateBounds = nullptr;
+    bool g_boundsLookupDone = false;
+    std::atomic<bool> g_carryBounds{false};
+    std::atomic<std::uint64_t> g_poses{0};
+    PoseBounds g_poseBounds[std::size_t{1} << kBoundsSlotBits];
+
+    PoseBounds& BoundsSlot(const USkeletalMeshComponent* mesh) {
+        return g_poseBounds[((reinterpret_cast<std::uintptr_t>(mesh) >> 4) * kMix) >> (64 - kBoundsSlotBits)];
+    }
+
+    std::uint64_t NewPose() {
+        return g_poses.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    // Zero for a mesh without a slot.
+    std::uint64_t PoseOf(const USkeletalMeshComponent* mesh) {
+        PoseBounds& slot = BoundsSlot(mesh);
+        SlotLock lock(slot);
+        return slot.mesh == mesh ? slot.pose : 0;
+    }
+
+    // Before the engine animates the mesh. A mesh that follows another's
+    // bones takes them over in its own tick, and only changes when that
+    // mesh did.
+    void PoseChanges(const USkeletalMeshComponent* mesh) {
+        if (!g_carryBounds.load(std::memory_order_relaxed)) return;
+        const USkeletalMeshComponent* parent = mesh->ParentAnimComponent;
+        const std::uint64_t parentPose = parent ? PoseOf(parent) : 0;
+        PoseBounds& slot = BoundsSlot(mesh);
+        SlotLock lock(slot);
+        if (slot.mesh != mesh || (parentPose && slot.tickParentPose == parentPose)) return;
+        slot.tickParentPose = parentPose;
+        slot.pose = NewPose();
+    }
+
+    // Whether the engine measures the mesh from the bodies of a physics
+    // asset. It gives a hidden mesh, and one set to fixed bounds, its
+    // skeleton's box, and one set to its parent's bounds a copy of them, all
+    // for next to nothing; a thrown body it measures as the bodies fall.
+    bool MeasuredFromBodies(const USkeletalMeshComponent* mesh, const USkeletalMeshComponent* parent) {
+        const AActor* owner = mesh->Owner;
+        if (owner && owner->Physics == EPhysics::PHYS_RigidBody) return false;
+        const bool hidden = mesh->HiddenGame || (owner && owner->bHidden && !mesh->bIgnoreOwnerHidden);
+        if ((hidden && !mesh->bCastHiddenShadow) || mesh->bComponentUseFixedSkelBounds) return false;
+        if (!parent) return mesh->PhysicsAsset != nullptr;
+        return !parent->bComponentUseFixedSkelBounds && !mesh->bUseBoundsFromParentAnimComponent && (mesh->PhysicsAsset || parent->PhysicsAsset);
+    }
+
+    std::uint64_t Mixed(const std::uint64_t inputs, const std::uint64_t value) {
+        return (inputs ^ value) * kMix;
+    }
+
+    std::uint64_t MixedBones(std::uint64_t inputs, const USkeletalMeshComponent* mesh) {
+        const std::size_t count = mesh->SpaceBases.Num();
+        inputs = Mixed(inputs, count);
+        const std::size_t step = (std::max)(count / kSampledBones, std::size_t{1});
+        for (std::size_t bone = 0; bone < count; bone += step) {
+            std::uint64_t words[sizeof(FBoneAtom) / sizeof(std::uint64_t)];
+            std::memcpy(words, &mesh->SpaceBases[bone], sizeof(words));
+            for (const std::uint64_t word : words)
+                inputs = Mixed(inputs, word);
+        }
+        return inputs;
+    }
+
+    // What the measured box depends on besides the mesh's pose number, turn,
+    // and scale. The game also sets a pose outside the mesh's tick, as when
+    // a body is put back on its feet; that shows in the bones themselves.
+    std::uint64_t BoundsInputs(const USkeletalMeshComponent* mesh, const USkeletalMeshComponent* parent) {
+        std::uint64_t inputs = Mixed(reinterpret_cast<std::uintptr_t>(mesh->SkeletalMesh), reinterpret_cast<std::uintptr_t>(mesh->PhysicsAsset));
+        inputs = MixedBones(Mixed(inputs, mesh->bHasValidBodies), mesh);
+        if (parent) inputs = MixedBones(Mixed(inputs, reinterpret_cast<std::uintptr_t>(parent->PhysicsAsset)), parent);
+        return inputs;
+    }
+
+    void CarriedUpdateBounds(USkeletalMeshComponent* mesh) {
+        // A mesh that follows another's bones changes shape with that one.
+        const USkeletalMeshComponent* parent = mesh->ParentAnimComponent;
+        if (!g_carryBounds.load(std::memory_order_relaxed) || !MeasuredFromBodies(mesh, parent)) {
+            g_originalUpdateBounds(mesh);
+            return;
+        }
+        const std::uint64_t parentPose = parent ? PoseOf(parent) : 0;
+        const FPlane& position = mesh->LocalToWorld.WPlane;
+        const std::uint64_t inputs = BoundsInputs(mesh, parent);
+        const double now = g_frameSeconds.load(std::memory_order_relaxed);
+        PoseBounds& slot = BoundsSlot(mesh);
+        std::uint64_t pose = 0;
+        {
+            SlotLock lock(slot);
+            if (slot.mesh != mesh) {
+                slot.mesh = mesh;
+                slot.pose = NewPose();
+                slot.boxPose = 0;
+                slot.tickParentPose = 0;
+            }
+            pose = slot.pose;
+            const bool samePose = slot.boxPose == pose && (!parent || parentPose) && slot.boxParentPose == parentPose;
+            if (samePose && slot.inputs == inputs && now - slot.seconds < kBoundsSeconds && std::memcmp(slot.axes, &mesh->LocalToWorld, sizeof(slot.axes)) == 0) {
+                mesh->Bounds.Origin.X = position.X + slot.offset[0];
+                mesh->Bounds.Origin.Y = position.Y + slot.offset[1];
+                mesh->Bounds.Origin.Z = position.Z + slot.offset[2];
+                mesh->Bounds.BoxExtent = slot.extent;
+                mesh->Bounds.SphereRadius = slot.radius;
+                return;
+            }
+        }
+        g_originalUpdateBounds(mesh);
+        SlotLock lock(slot);
+        // Not if the slot went to another mesh or the mesh was animated meanwhile.
+        if (slot.mesh != mesh || slot.pose != pose) return;
+        slot.boxPose = pose;
+        slot.boxParentPose = parentPose;
+        slot.inputs = inputs;
+        slot.offset[0] = mesh->Bounds.Origin.X - position.X;
+        slot.offset[1] = mesh->Bounds.Origin.Y - position.Y;
+        slot.offset[2] = mesh->Bounds.Origin.Z - position.Z;
+        slot.extent = mesh->Bounds.BoxExtent;
+        slot.radius = mesh->Bounds.SphereRadius;
+        std::memcpy(slot.axes, &mesh->LocalToWorld, sizeof(slot.axes));
+        slot.seconds = now;
+    }
+
     void LimitedTick(USkeletalMeshComponent* mesh, const float delta) {
         const AActor* owner = mesh->Owner;
         const float interval = owner && delta > 0.f ? HeldInterval(mesh, owner) : 0.f;
         if (interval <= 0.f) {
+            PoseChanges(mesh);
             g_originalTick(mesh, delta);
             return;
         }
@@ -111,6 +299,7 @@ namespace {
             mesh->ComponentDroppedDeltaTime = sinceUpdate;
             return;
         }
+        PoseChanges(mesh);
         RunWholeTick(mesh, delta);
     }
 
@@ -132,15 +321,28 @@ namespace {
         g_hooked = transaction.Commit();
         return g_hooked;
     }
+
+    void HookBounds() {
+        if (g_boundsLookupDone) return;
+        g_boundsLookupDone = true;
+        g_originalUpdateBounds = reinterpret_cast<UpdateBounds>(ModuleScanner::FindPattern(kUpdateBoundsPattern, L"Paladins.exe"));
+        if (!g_originalUpdateBounds) return;
+        DetourTransaction transaction("Performance mesh bounds", DetourTransaction::Threads::All);
+        transaction.Attach(&g_originalUpdateBounds, CarriedUpdateBounds);
+        if (!transaction.Commit()) g_originalUpdateBounds = nullptr;
+    }
 } // namespace
 
 namespace AnimationLimiter {
-    void Update(const float updatesPerSecond, const bool outOfSight, const float hiddenBodyUpdatesPerSecond, const bool inMatch) {
+    void Update(const float updatesPerSecond, const bool outOfSight, const float hiddenBodyUpdatesPerSecond, const bool reuseBounds, const bool inMatch) {
         const bool limit = updatesPerSecond > 0.f || outOfSight || hiddenBodyUpdatesPerSecond > 0.f;
         if (limit && !HookTick()) {
             g_status.store(Status::Unsupported, std::memory_order_relaxed);
             return;
         }
+        // Only a mesh whose ticks are held keeps its pose between frames.
+        if (limit && reuseBounds) HookBounds();
+        g_carryBounds.store(limit && reuseBounds && inMatch && g_originalUpdateBounds, std::memory_order_relaxed);
         const double now = IntervalSchedule::Seconds();
         g_frameStep.store(static_cast<float>(now - g_frameSeconds.exchange(now, std::memory_order_relaxed)), std::memory_order_relaxed);
         const float interval = updatesPerSecond > 0.f && inMatch ? 1.f / updatesPerSecond : 0.f;

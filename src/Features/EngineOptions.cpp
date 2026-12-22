@@ -123,7 +123,9 @@ namespace {
     std::atomic<LONGLONG> g_awakeTicks{0};
     // Whether this thread's last wait ended within the awake time.
     thread_local bool t_awake = true;
-    bool g_fastEventsApplied = false;
+    // What the vtable's trigger and wait slots hold now.
+    void* g_appliedTrigger = nullptr;
+    void* g_appliedWait = nullptr;
     // Otherwise only the game thread spins; workers waiting for new work sleep.
     std::atomic<bool> g_spinAllThreads{false};
     // Trigger counts per handle bucket, so spinning reads memory instead of
@@ -140,7 +142,86 @@ namespace {
         return now.QuadPart;
     }
 
+    // ==================== Render command hand-off ====================
+    // The game thread hands the render thread its work through a ring buffer
+    // and signals the buffer's event after every command; the render thread
+    // sleeps on that event whenever the buffer runs empty, so most signals
+    // wake a thread that has to fall asleep again a moment later. With the
+    // hand-off on, the render thread watches the buffer's write pointer for
+    // a moment before it sleeps, and the game thread signals only while the
+    // render thread may be asleep. Each side orders its own write before it
+    // reads the other's, so one of them always sees the other, and the
+    // engine's own 16 ms limit on the sleep stays in place.
+    constexpr std::size_t kBufferWritePointer = 0x10;
+    constexpr std::size_t kBufferAlignment = 0x24;
+    constexpr std::size_t kBufferEvent = 0x28;
+    // Watching ten times as long gained nothing more at 1,500 FPS and kept
+    // the render thread busy under a frame rate limit.
+    constexpr LONGLONG kWatchMicroseconds = 50;
+
+    using WaitForRead_t = void (*)(BYTE*, BYTE**, std::uint32_t, DWORD);
+    WaitForRead_t g_originalWaitForRead = nullptr;
+    // Both are set before the hook is attached, then only read.
+    BYTE* g_commandBuffer = nullptr;
+    LONGLONG g_watchTicks = 0;
+    bool g_handOffHooked = false;
+    std::atomic<bool> g_handOff{false};
+    // Starts set: the render thread can be inside the engine's own wait when
+    // the hook is attached. On a line of its own, since the game thread
+    // reads it for every command.
+    alignas(64) std::atomic<bool> g_renderMayBlock{true};
+
+    BYTE* WritePointer(const BYTE* buffer) {
+        return *reinterpret_cast<BYTE* const volatile*>(buffer + kBufferWritePointer);
+    }
+
+    EngineEvent* CommandEvent() {
+        return *reinterpret_cast<EngineEvent* const volatile*>(g_commandBuffer + kBufferEvent);
+    }
+
+    void WatchedWaitForRead(BYTE* buffer, BYTE** readPointer, const std::uint32_t size, const DWORD milliseconds) {
+        const EngineEvent* event = buffer == g_commandBuffer && g_handOff.load(std::memory_order_relaxed) ? CommandEvent() : nullptr;
+        if (!event || event->vtable != g_eventVtable.load(std::memory_order_relaxed)) {
+            // The engine's wait compares the pointers again after this store.
+            if (buffer == g_commandBuffer && !g_renderMayBlock.load(std::memory_order_relaxed)) g_renderMayBlock.store(true, std::memory_order_seq_cst);
+            g_originalWaitForRead(buffer, readPointer, size, milliseconds);
+            return;
+        }
+        if (g_renderMayBlock.load(std::memory_order_relaxed)) g_renderMayBlock.store(false, std::memory_order_release);
+
+        const BYTE* read = *readPointer;
+        if (size) {
+            const std::uint32_t alignment = *reinterpret_cast<const std::uint32_t*>(buffer + kBufferAlignment);
+            read += (size - 1 + alignment) & ~(alignment - 1);
+        }
+        const LONGLONG watchEnd = Ticks() + g_watchTicks;
+        do {
+            if (WritePointer(buffer) != read) return;
+            for (int pause = 0; pause < 8; ++pause)
+                _mm_pause();
+        } while (Ticks() < watchEnd);
+
+        g_renderMayBlock.store(true, std::memory_order_seq_cst);
+        if (WritePointer(buffer) == read) WaitForSingleObject(event->handle, milliseconds);
+        g_renderMayBlock.store(false, std::memory_order_release);
+    }
+
+    // Whether a signal for this event can be left out: it is the command
+    // buffer's, and the render thread will look at the buffer again before
+    // it sleeps. The caller has already published its write pointer; the
+    // fence orders that store before the read of the render thread's flag.
+    bool RenderThreadWatches(const EngineEvent* event) {
+        if (!g_handOff.load(std::memory_order_relaxed) || event != CommandEvent()) return false;
+        _mm_mfence();
+        return !g_renderMayBlock.load(std::memory_order_seq_cst);
+    }
+
+    void HandOffTrigger(EngineEvent* event) {
+        if (!RenderThreadWatches(event)) SetEvent(event->handle);
+    }
+
     void FastTrigger(EngineEvent* event) {
+        if (RenderThreadWatches(event)) return;
         SetEvent(event->handle);
         TriggerHint(event->handle).fetch_add(1, std::memory_order_release);
     }
@@ -214,12 +295,44 @@ namespace {
         return true;
     }
 
-    void ApplyFastEvents(const FastEvents mode, const int awakeMicroseconds) {
+    // The render loop's only call of FRingBuffer::WaitForRead names the
+    // command buffer: lea rcx, [buffer]; mov r9d, 16; mov r8d, edi; call.
+    // The function's bytes are compared whole, since the offsets above and
+    // the event's wait slot are read from them.
+    bool FindCommandBuffer() {
+        static constexpr BYTE kWaitForRead[]{0x4C, 0x8B, 0x12, 0x45, 0x85, 0xC0, 0x74, 0x14, 0x8B, 0x51, 0x24, 0x41, 0xFF, 0xC8, 0x8D, 0x42, 0xFF, 0x44, 0x03, 0xC2, 0xF7, 0xD0, 0x4C, 0x23, 0xC0, 0x4D, 0x03, 0xD0, 0x48, 0x8B, 0x41, 0x10, 0x4C, 0x3B, 0xD0, 0x75, 0x13, 0x48, 0x8B, 0x49, 0x28, 0x48, 0x85, 0xC9, 0x74, 0x0A, 0x48, 0x8B, 0x01, 0x41, 0x8B, 0xD1, 0x48, 0xFF, 0x60, 0x28, 0xF3, 0xC3};
+        auto* site = static_cast<BYTE*>(ModuleScanner::FindPattern("48 8D 0D ? ? ? ? 41 B9 10 00 00 00 44 8B C7 E8 ? ? ? ?", L"Paladins.exe"));
+        if (!site) return false;
+        BYTE* waitForRead = RipTarget<BYTE>(site + 16, 5);
+        if (std::memcmp(waitForRead, kWaitForRead, sizeof(kWaitForRead)) != 0) return false;
+        g_commandBuffer = RipTarget<BYTE>(site, 7);
+        g_originalWaitForRead = reinterpret_cast<WaitForRead_t>(waitForRead);
+        return true;
+    }
+
+    bool HookWaitForRead() {
+        if (g_handOffHooked) return true;
+        DetourTransaction transaction("Performance render command hand-off");
+        transaction.Attach(&g_originalWaitForRead, WatchedWaitForRead);
+        g_handOffHooked = transaction.Commit();
+        return g_handOffHooked;
+    }
+
+    void ApplyEvents(const FastEvents mode, const int awakeMicroseconds, const bool handOff) {
         g_spinAllThreads.store(mode == FastEvents::AllThreads, std::memory_order_relaxed);
         g_awakeTicks.store(g_ticksPerSecond * awakeMicroseconds / 1000000, std::memory_order_relaxed);
-        const bool desired = mode != FastEvents::Off;
-        if (desired == g_fastEventsApplied || !g_eventVtable.load(std::memory_order_acquire)) return;
-        if (WriteEventSlots(desired ? reinterpret_cast<void*>(FastTrigger) : g_originalTrigger, desired ? reinterpret_cast<void*>(FastWait) : g_originalWait)) g_fastEventsApplied = desired;
+        if (!g_eventVtable.load(std::memory_order_acquire)) return;
+
+        const bool fast = mode != FastEvents::Off;
+        const bool watch = handOff && g_commandBuffer && HookWaitForRead();
+        void* trigger = fast ? reinterpret_cast<void*>(FastTrigger) : watch ? reinterpret_cast<void*>(HandOffTrigger) : g_originalTrigger;
+        void* wait = fast ? reinterpret_cast<void*>(FastWait) : g_originalWait;
+        if ((trigger != g_appliedTrigger || wait != g_appliedWait) && WriteEventSlots(trigger, wait)) {
+            g_appliedTrigger = trigger;
+            g_appliedWait = wait;
+        }
+        // Signals are left out only once the trigger that decides it is in place.
+        g_handOff.store(watch && g_appliedTrigger == trigger, std::memory_order_release);
     }
 
     // ==================== Lookup ====================
@@ -244,8 +357,10 @@ namespace {
             g_spinTicks = frequency.QuadPart * kSpinMicroseconds / 1000000;
             g_pollTicks = frequency.QuadPart * kPollMicroseconds / 1000000;
             g_slowestPollTicks = frequency.QuadPart * kSlowestPollMicroseconds / 1000000;
-            g_originalTrigger = vtable[kTriggerSlot];
-            g_originalWait = vtable[kWaitSlot];
+            g_watchTicks = frequency.QuadPart * kWatchMicroseconds / 1000000;
+            g_originalTrigger = g_appliedTrigger = vtable[kTriggerSlot];
+            g_originalWait = g_appliedWait = vtable[kWaitSlot];
+            FindCommandBuffer();
             g_eventVtable.store(vtable, std::memory_order_release);
         }
         g_lookupDone.store(true, std::memory_order_release);
@@ -253,13 +368,13 @@ namespace {
 } // namespace
 
 namespace EngineOptions {
-    void Update(const EngineSwitch asyncTick, const FastEvents fastEvents, const int awakeMicroseconds) {
+    void Update(const EngineSwitch asyncTick, const FastEvents fastEvents, const int awakeMicroseconds, const bool renderHandOff) {
         g_gameThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-        const bool needed = asyncTick != EngineSwitch::GameDefault || fastEvents != FastEvents::Off;
+        const bool needed = asyncTick != EngineSwitch::GameDefault || fastEvents != FastEvents::Off || renderHandOff;
         if (!g_lookupDone.load(std::memory_order_relaxed) && (g_lookupRequested.load(std::memory_order_acquire) || needed)) Lookup();
         if (!g_lookupDone.load(std::memory_order_relaxed)) return;
         ApplyAsyncTick(asyncTick);
-        ApplyFastEvents(fastEvents, awakeMicroseconds);
+        ApplyEvents(fastEvents, awakeMicroseconds, renderHandOff);
     }
 
     void RequestLookup() {
@@ -280,5 +395,17 @@ namespace EngineOptions {
 
     bool HasFastEvents() {
         return g_eventVtable.load(std::memory_order_acquire) != nullptr;
+    }
+
+    bool HasRenderHandOff() {
+        return HasFastEvents() && g_commandBuffer != nullptr;
+    }
+
+    bool RenderHandOffActive() {
+        return g_handOff.load(std::memory_order_relaxed);
+    }
+
+    const void* EventWaitFunction() {
+        return reinterpret_cast<const void*>(&FastWait);
     }
 } // namespace EngineOptions

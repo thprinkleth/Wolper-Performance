@@ -43,6 +43,8 @@ namespace SystemCheck {
         std::string memory;
         std::string graphics;
         std::string display;
+        // From a finished frame to the screen; empty when not measured.
+        std::string displayDelay;
         std::vector<Finding> findings;
     };
 
@@ -50,8 +52,8 @@ namespace SystemCheck {
     // runs on a worker, is done. `again` starts a new check unless one runs.
     std::shared_ptr<const Report> Latest(bool again = false);
     bool Running();
-    // Presentation thread. Notes the game's graphics card while a check
-    // waits for it.
+    // Presentation thread. Notes the game's graphics card and times frames
+    // on their way to the screen while a check waits for them.
     void OnPresent(const ProductPresentFrame& frame);
     // Opens a Windows settings page.
     void Open(SettingsPage page);

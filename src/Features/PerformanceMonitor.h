@@ -68,6 +68,9 @@ namespace PerformanceMonitor {
     // Any thread. Starts the current match's statistics over on the next
     // frame; outside a match it does nothing.
     void RestartMatchStatistics();
+    // Any thread. True while frames count toward the match's statistics,
+    // which leaves out loading in and the time between rounds.
+    bool CountsMatchFrames();
 
     const Snapshot& GetSnapshot();
 } // namespace PerformanceMonitor

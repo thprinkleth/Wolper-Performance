@@ -108,6 +108,9 @@ namespace PerformanceProduct {
         // The player's own third-person body, which the game hides in first
         // person, animates once per refresh of the monitor.
         bool ownHiddenBody = false;
+        // A character whose animation was held this frame keeps its bounds,
+        // moved along with it, instead of having them worked out again.
+        bool reuseBounds = false;
         // Decorative map particle emitters (AEmitter) update 15 times a second.
         bool ambientMapEffects = false;
         // Disables camera effects and extra lighting still left on at Low
@@ -130,12 +133,19 @@ namespace PerformanceProduct {
         bool fullSpeedInBackground = false;
         // Registers the game and graphics threads with Windows MMCSS ("Games").
         bool gameScheduling = false;
+        // The game and render threads no longer step aside for other
+        // programs' threads with Sleep(0).
+        bool holdProcessor = false;
         // Reads the counters behind the game's CPU usage checks on another
         // thread.
         bool backgroundUsageChecks = false;
         // Hides typing pop-ups on keyboard messages and at most every 100 ms
         // instead of for every window message.
         bool fewerPopupChecks = false;
+        // While the mouse aims, the pointer's position is taken from Windows
+        // 20 times a second instead of 250. In no profile until it has been
+        // played with: it changes how the game takes input messages.
+        bool fewerMouseMessages = false;
         // Texture streaming, navigation, and sound positions update at fixed
         // rates instead of every frame in a match.
         bool fewerBackgroundUpdates = false;
@@ -160,6 +170,9 @@ namespace PerformanceProduct {
         bool d3d11StateCache = false;
         // Upgrades zero/low-spin critical sections to spin briefly before sleeping.
         bool spinLocks = false;
+        // The render thread watches for new commands for a moment before it
+        // sleeps, and the game thread wakes it only when it may be asleep.
+        bool renderHandOff = false;
         // The game's flip swap chain gets a frame queue of one; takes effect
         // on next start.
         bool flipPresentation = false;
@@ -281,6 +294,8 @@ namespace PerformanceProduct {
 
         // Each finished match is saved for the History view.
         bool saveMatches = true;
+        // A saved match also says what its slow frames were spent on.
+        bool slowFrameCauses = true;
         HistorySeries history;
     };
 

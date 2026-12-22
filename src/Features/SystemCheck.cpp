@@ -1,6 +1,7 @@
 #include "SystemCheck.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -424,6 +425,126 @@ namespace {
         }
     }
 
+    constexpr int kUnknownDelay = -1;
+    // A check asks by raising the request; the presentation thread answers
+    // by setting done to it.
+    std::atomic<unsigned> g_delayRequest{0};
+    std::atomic<unsigned> g_delayDone{0};
+    std::atomic<int> g_delayMicroseconds{kUnknownDelay};
+
+    // Presentation thread. DXGI names the frame that was on screen at the
+    // last vertical blank; its Present was stamped here.
+    struct DelayProbe {
+        struct Stamp {
+            UINT present = 0;
+            LONGLONG ticks = 0;
+        };
+        std::array<Stamp, 256> stamps{};
+        unsigned request = 0;
+        LONGLONG began = 0;
+        UINT lastShown = 0;
+        bool sawShown = false;
+        LONGLONG waited = 0;
+        int samples = 0;
+    };
+    DelayProbe g_delayProbe;
+
+    // With V-Sync the wait for the screen is the game's own choice.
+    void MeasureDisplayDelay(IDXGISwapChain* swapChain, const UINT syncInterval) {
+        const unsigned request = g_delayRequest.load(std::memory_order_relaxed);
+        if (request == g_delayDone.load(std::memory_order_relaxed)) return;
+
+        static const LONGLONG frequency = [] {
+            LARGE_INTEGER value{};
+            QueryPerformanceFrequency(&value);
+            return value.QuadPart;
+        }();
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        DelayProbe& probe = g_delayProbe;
+        if (probe.request != request) {
+            probe = {};
+            probe.request = request;
+            probe.began = now.QuadPart;
+        }
+
+        UINT lastPresent = 0;
+        const bool counted = swapChain && syncInterval == 0 && SUCCEEDED(swapChain->GetLastPresentCount(&lastPresent));
+        if (counted) {
+            // This hook runs before the Present it belongs to.
+            const UINT present = lastPresent + 1;
+            probe.stamps[present % probe.stamps.size()] = {present, now.QuadPart};
+            DXGI_FRAME_STATISTICS shown{};
+            if (SUCCEEDED(swapChain->GetFrameStatistics(&shown)) && shown.PresentCount != probe.lastShown) {
+                const DelayProbe::Stamp stamp = probe.stamps[shown.PresentCount % probe.stamps.size()];
+                if (probe.sawShown && stamp.ticks && stamp.present == shown.PresentCount) {
+                    // A frame already on its way out at the blank counts as shown at once.
+                    probe.waited += (std::max)(shown.SyncQPCTime.QuadPart - stamp.ticks, 0ll);
+                    ++probe.samples;
+                }
+                probe.lastShown = shown.PresentCount;
+                probe.sawShown = true;
+            }
+        }
+
+        constexpr int kEnoughSamples = 8;
+        if (counted && now.QuadPart - probe.began < frequency / 2) return;
+        g_delayMicroseconds.store(probe.samples >= kEnoughSamples ? static_cast<int>(probe.waited * 1'000'000 / frequency / probe.samples) : kUnknownDelay, std::memory_order_relaxed);
+        g_delayDone.store(request, std::memory_order_release);
+    }
+
+    // Microseconds from a finished frame to the screen, measured over the
+    // next half second of frames, or kUnknownDelay.
+    int DisplayDelay(const std::stop_token& stop) {
+        constexpr int kTries = 60;
+        const unsigned request = g_delayRequest.fetch_add(1, std::memory_order_relaxed) + 1;
+        for (int attempt = 0; attempt < kTries && !stop.stop_requested(); ++attempt) {
+            if (g_delayDone.load(std::memory_order_acquire) == request) return g_delayMicroseconds.load(std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        g_delayDone.store(request, std::memory_order_release);
+        return kUnknownDelay;
+    }
+
+    bool CoversItsMonitor(const HWND window) {
+        RECT client{};
+        POINT corner{};
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (!GetClientRect(window, &client) || !ClientToScreen(window, &corner) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &monitor)) return true;
+        const RECT& screen = monitor.rcMonitor;
+        return corner.x <= screen.left && corner.y <= screen.top && corner.x + client.right >= screen.right && corner.y + client.bottom >= screen.bottom;
+    }
+
+    // With them off, Windows cannot show a window's frames past the desktop.
+    bool HardwareOverlaysOff() {
+        constexpr DWORD kOverlaysOff = 5;
+        DWORD value = 0;
+        DWORD size = sizeof(value);
+        return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\Dwm", L"OverlayTestMode", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value == kOverlaysOff;
+    }
+
+    std::string DelaySummary(const int microseconds) {
+        if (microseconds == kUnknownDelay) return {};
+        if (microseconds < 1000) return "Under 1 ms";
+        return std::to_string((microseconds + 500) / 1000) + " ms";
+    }
+
+    void CheckDisplayDelay(const int microseconds, const DisplayModes& display, std::vector<Finding>& findings) {
+        // Shown at once, a frame waits less than one refresh; drawn together
+        // with the desktop, about two.
+        constexpr unsigned kFallbackHertz = 60;
+        const int refreshMicroseconds = static_cast<int>(1'000'000 / (display.hertz ? display.hertz : kFallbackHertz));
+        if (microseconds == kUnknownDelay || microseconds * 2 < refreshMicroseconds * 3) return;
+        const std::string title = "Frames reach the screen " + std::to_string((microseconds + 500) / 1000) + " ms late";
+        if (CoversItsMonitor(HookRuntime::window)) {
+            findings.push_back({Severity::Problem, title, {}, "Something is drawn over the game, such as another program's overlay, so Windows draws both together and holds every frame for about two screen refreshes. Close overlays you don't use.", SettingsPage::None});
+            return;
+        }
+        const char* detail = HardwareOverlaysOff() ? "The game runs in a window, and hardware overlays are turned off in Windows." : "The game runs in a window.";
+        findings.push_back({Severity::Problem, title, detail, "Windows draws a window together with the desktop, which holds every frame for about two screen refreshes. Choose Fullscreen in the game's video settings to show frames at once.", SettingsPage::None});
+    }
+
     DWORD UserValue(const wchar_t* key, const wchar_t* name, const DWORD missing) {
         DWORD value = 0;
         DWORD size = sizeof(value);
@@ -518,10 +639,13 @@ namespace {
             report->display = std::to_string(display.width) + " x " + std::to_string(display.height);
             if (display.hertz) report->display += ", " + std::to_string(display.hertz) + " Hz";
         }
+        const int displayDelay = DisplayDelay(stop);
+        report->displayDelay = DelaySummary(displayDelay);
 
         std::vector<Finding>& findings = report->findings;
         CheckPower(power, havePower, findings);
         CheckDisplay(display, findings);
+        CheckDisplayDelay(displayDelay, display, findings);
         CheckGraphics(game, fastest, findings);
         CheckMemory(memory, gigabytes, laptop, findings);
         CheckWindowsGaming(findings);
@@ -578,6 +702,7 @@ namespace SystemCheck {
     }
 
     void OnPresent(const ProductPresentFrame& frame) {
+        MeasureDisplayDelay(frame.swapChain, frame.syncInterval);
         if (!g_wantAdapter.load(std::memory_order_relaxed)) return;
         const ProductGraphicsDevice& graphics = frame.graphics;
         if (graphics.renderer != ProductRenderer::D3D11 || !graphics.device || graphics.device == g_adapterDevice) return;

@@ -32,16 +32,16 @@ namespace {
         DebugLog::Print("flip presentation: frame queue of 1 result=0x%08lX", static_cast<unsigned long>(result));
     }
 
-    // Paladins asks for three blit-model buffers (its flip path, which
-    // -nodx11flip turns off, uses the same description). The overlay
-    // runtime's single-buffer probe chain is left alone: flip needs two.
+    // Paladins asks for three buffers: blit model when it is started with
+    // -nodx11flip, and otherwise a flip chain of its own that lacks tearing
+    // and the short queue, so both are remade. The overlay runtime's
+    // single-buffer probe chain is left alone: flip needs two.
     // The swap chain gets no frame-latency waitable object: DXGI refuses to
     // take one into exclusive fullscreen, and the game then stops presenting.
     // If flip creation fails, the game's own description is used.
     HRESULT STDMETHODCALLTYPE CreateSwapChain(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** swapChain) {
-        if (!description || description->SwapEffect != DXGI_SWAP_EFFECT_DISCARD || description->BufferCount < 2) {
-            return g_createSwapChain(factory, device, description, swapChain);
-        }
+        const bool remade = description && description->BufferCount >= 2 && (description->SwapEffect == DXGI_SWAP_EFFECT_DISCARD || description->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);
+        if (!remade) return g_createSwapChain(factory, device, description, swapChain);
         DXGI_SWAP_CHAIN_DESC flip = *description;
         flip.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         if (g_tearingSupported) flip.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;

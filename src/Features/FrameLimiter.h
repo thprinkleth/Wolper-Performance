@@ -1,10 +1,10 @@
 #pragma once
 
-// Paces frames before the game thread samples input (at the start of
-// FEngineLoop::Tick), holding to the user's frame rate limit and optionally
-// moving the frame's end-of-frame wait there (Reflex-style pre-simulation
-// pacing). The limit falls back to pacing on Present if FEngineLoop::Tick is
-// unavailable.
+// Paces frames before the game thread samples input (after the frame-end
+// sync, ahead of the message pump and the next tick), holding to the user's
+// frame rate limit and optionally moving the frame's end-of-frame wait there
+// (Reflex-style pre-simulation pacing). The limit falls back to pacing on
+// Present if the frame-end sync is unavailable.
 namespace FrameLimiter {
     enum class LowLatencyStatus {
         Off,

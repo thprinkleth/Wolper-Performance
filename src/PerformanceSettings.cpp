@@ -72,6 +72,7 @@ namespace {
         ReadValue(features, "performanceShowGpu", PerformanceProduct::state.showGpu);
         ReadValue(features, "performanceShowDisplay", PerformanceProduct::state.showDisplay);
         ReadValue(features, "performanceSaveMatches", PerformanceProduct::state.saveMatches);
+        ReadValue(features, "performanceSlowFrameCauses", PerformanceProduct::state.slowFrameCauses);
         ReadValue(features, "performanceSetupDone", PerformanceProduct::state.setupDone);
         auto& history = PerformanceProduct::state.history;
         ReadValue(features, "performanceHistoryAverageFps", history.averageFps);
@@ -128,8 +129,10 @@ namespace {
         boost.gamePriority = static_cast<PerformanceProduct::GamePriority>(std::clamp(gamePriority, 0, 2));
         ReadValue(features, "performanceFullSpeedInBackground", boost.fullSpeedInBackground);
         ReadValue(features, "performanceGameScheduling", boost.gameScheduling);
+        ReadValue(features, "performanceHoldProcessor", boost.holdProcessor);
         ReadValue(features, "performanceBackgroundUsageChecks", boost.backgroundUsageChecks);
         ReadValue(features, "performanceFewerPopupChecks", boost.fewerPopupChecks);
+        ReadValue(features, "performanceFewerMouseMessages", boost.fewerMouseMessages);
         ReadValue(features, "performanceFewerBackgroundUpdates", boost.fewerBackgroundUpdates);
         ReadValue(features, "performanceFewerHelperJobs", boost.fewerHelperJobs);
         ReadValue(features, "performanceScriptCallCache", boost.scriptCallCache);
@@ -139,8 +142,10 @@ namespace {
         ReadValue(features, "performanceFasterGpuSync", boost.fasterGpuSync);
         ReadValue(features, "performanceD3d11StateCache", boost.d3d11StateCache);
         ReadValue(features, "performanceSpinLocks", boost.spinLocks);
+        ReadValue(features, "performanceRenderHandOff", boost.renderHandOff);
         ReadValue(features, "performanceOutOfSight", boost.outOfSight);
         ReadValue(features, "performanceOwnHiddenBody", boost.ownHiddenBody);
+        ReadValue(features, "performanceReuseBounds", boost.reuseBounds);
         ReadValue(features, "performanceAmbientMapEffects", boost.ambientMapEffects);
         ReadValue(features, "performanceStripVisualClutter", boost.stripVisualClutter);
         ReadValue(features, "performanceSkipDepthPrePass", boost.skipDepthPrePass);
@@ -218,6 +223,7 @@ namespace {
         features["performanceShowGpu"] = PerformanceProduct::state.showGpu;
         features["performanceShowDisplay"] = PerformanceProduct::state.showDisplay;
         features["performanceSaveMatches"] = PerformanceProduct::state.saveMatches;
+        features["performanceSlowFrameCauses"] = PerformanceProduct::state.slowFrameCauses;
         features["performanceSetupDone"] = PerformanceProduct::state.setupDone;
         const auto& history = PerformanceProduct::state.history;
         features["performanceHistoryAverageFps"] = history.averageFps;
@@ -252,8 +258,10 @@ namespace {
         features["performanceGamePriority"] = static_cast<int>(boost.gamePriority);
         features["performanceFullSpeedInBackground"] = boost.fullSpeedInBackground;
         features["performanceGameScheduling"] = boost.gameScheduling;
+        features["performanceHoldProcessor"] = boost.holdProcessor;
         features["performanceBackgroundUsageChecks"] = boost.backgroundUsageChecks;
         features["performanceFewerPopupChecks"] = boost.fewerPopupChecks;
+        features["performanceFewerMouseMessages"] = boost.fewerMouseMessages;
         features["performanceFewerBackgroundUpdates"] = boost.fewerBackgroundUpdates;
         features["performanceFewerHelperJobs"] = boost.fewerHelperJobs;
         features["performanceScriptCallCache"] = boost.scriptCallCache;
@@ -263,8 +271,10 @@ namespace {
         features["performanceFasterGpuSync"] = boost.fasterGpuSync;
         features["performanceD3d11StateCache"] = boost.d3d11StateCache;
         features["performanceSpinLocks"] = boost.spinLocks;
+        features["performanceRenderHandOff"] = boost.renderHandOff;
         features["performanceOutOfSight"] = boost.outOfSight;
         features["performanceOwnHiddenBody"] = boost.ownHiddenBody;
+        features["performanceReuseBounds"] = boost.reuseBounds;
         features["performanceAmbientMapEffects"] = boost.ambientMapEffects;
         features["performanceStripVisualClutter"] = boost.stripVisualClutter;
         features["performanceSkipDepthPrePass"] = boost.skipDepthPrePass;

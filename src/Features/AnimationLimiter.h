@@ -15,7 +15,8 @@ namespace AnimationLimiter {
     // `updatesPerSecond` times a second, or every frame for zero; outOfSight
     // slows meshes nobody can see further. The local player's hidden body
     // animates `hiddenBodyUpdatesPerSecond` times a second, or every frame
-    // for zero.
-    void Update(float updatesPerSecond, bool outOfSight, float hiddenBodyUpdatesPerSecond, bool inMatch);
+    // for zero. reuseBounds keeps the bounds of a mesh that was not animated
+    // since they were last worked out, moving them along with the mesh.
+    void Update(float updatesPerSecond, bool outOfSight, float hiddenBodyUpdatesPerSecond, bool reuseBounds, bool inMatch);
     Status CurrentStatus();
 } // namespace AnimationLimiter

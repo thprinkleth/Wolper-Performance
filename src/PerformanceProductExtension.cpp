@@ -24,16 +24,19 @@
 #include "Features/LightingLimiter.h"
 #include "Features/LocalActors.h"
 #include "Features/MatchHistory.h"
+#include "Features/MouseMessages.h"
 #include "Features/MoveReplication.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PlayerUpdates.h"
 #include "Features/PositionSmoothing.h"
+#include "Features/ProcessorHold.h"
 #include "Features/SceneOptimizer.h"
 #include "Features/ScriptCallCache.h"
 #include "Features/ScriptVariables.h"
 #include "Features/ServerLookups.h"
 #include "Features/Sight.h"
+#include "Features/SlowFrameWatch.h"
 #include "Features/SpinLocks.h"
 #include "Features/SystemCheck.h"
 #include "Features/TypingPopups.h"
@@ -85,7 +88,7 @@ namespace {
         HudCache::Update(boost.reuseUnchangedHud && boost.reuseHudPicture, update.matchStarted);
         LocalActors::Refresh();
         Sight::Refresh();
-        AnimationLimiter::Update(UpdatesPerSecond(boost.animationRate, monitorHertz), boost.outOfSight, boost.ownHiddenBody ? PerformanceProduct::HiddenBodyUpdatesPerSecond(monitorHertz) : 0.f, update.matchStarted);
+        AnimationLimiter::Update(UpdatesPerSecond(boost.animationRate, monitorHertz), boost.outOfSight, boost.ownHiddenBody ? PerformanceProduct::HiddenBodyUpdatesPerSecond(monitorHertz) : 0.f, boost.reuseBounds, update.matchStarted);
         MoveReplication::Update();
         LightingLimiter::Update(UpdatesPerSecond(boost.lightingRate, monitorHertz), boost.outOfSight, update.matchStarted);
         EffectsLimiter::Update(boost.outOfSight, boost.ambientMapEffects, update.matchStarted);
@@ -98,10 +101,12 @@ namespace {
         });
         GarbageCollection::Update(boost.memoryCleanup, update.matchStarted, update.foreground);
         GameAllocator::Update(boost.fastAllocator);
-        EngineOptions::Update(boost.asyncTick, boost.fastEvents, boost.fastEventsAwakeMicroseconds);
+        EngineOptions::Update(boost.asyncTick, boost.fastEvents, boost.fastEventsAwakeMicroseconds, boost.renderHandOff);
         WindowsScheduling::Update(boost.gamePriority, boost.fullSpeedInBackground, boost.gameScheduling);
+        ProcessorHold::Update(boost.holdProcessor);
         UsageChecks::Update(boost.backgroundUsageChecks);
         TypingPopups::Update(boost.fewerPopupChecks);
+        MouseMessages::Update(boost.fewerMouseMessages, frame->hostWindow, boost.fewerMouseMessages && update.foreground && !update.menuOpen && GameContext::MouseAims());
         BackgroundUpdates::Update(boost.fewerBackgroundUpdates, update.matchStarted);
         HelperJobs::Update(boost.fewerHelperJobs);
         ScriptCallCache::Update(boost.scriptCallCache);
@@ -116,6 +121,9 @@ namespace {
         PositionSmoothing::Update(PerformanceProduct::SmoothingSeconds(state.positionSmoothing), update.matchStarted);
         const bool playerUpdateStats = state.showPlayerUpdateStats && state.layout == PerformanceProduct::Layout::Expanded;
         PlayerUpdates::Update(state.enabled && (state.showPlayerUpdates || playerUpdateStats), update.matchStarted);
+        // Frames held back by the background limit are long on purpose.
+        const bool fullSpeed = update.foreground || state.backgroundFrameRateLimit <= 0.0f;
+        SlowFrameWatch::Update(state.saveMatches && state.slowFrameCauses && fullSpeed && PerformanceMonitor::CountsMatchFrames());
     }
 
     void OnPresent(const ProductPresentFrame* frame) {

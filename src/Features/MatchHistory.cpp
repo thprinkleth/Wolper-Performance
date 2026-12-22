@@ -83,9 +83,40 @@ namespace MatchHistory {
             return it != object.end() && it->is_boolean() && it->get<bool>();
         }
 
+        constexpr std::size_t kSlowCauseLimit = 16;
+
+        Json SlowFramesJson(const SlowFrames& slow) {
+            Json causes = Json::array();
+            for (const SlowCause& cause : slow.causes)
+                causes.push_back({{"kind", static_cast<int>(cause.kind)}, {"module", cause.module}, {"frames", cause.frames}, {"ms", Rounded(cause.ms)}});
+            Json sites = Json::array();
+            for (const SlowSite& site : slow.sites)
+                sites.push_back({{"leaf", site.leaf}, {"callers", site.callers}, {"samples", site.samples}, {"ms", Rounded(site.ms)}});
+            return {{"count", slow.count}, {"lostMs", Rounded(slow.lostMs)}, {"usualMs", Rounded(slow.usualMs)}, {"causes", std::move(causes)}, {"sites", std::move(sites)}};
+        }
+
+        SlowFrames ReadSlowFrames(const Json& object) {
+            SlowFrames slow;
+            slow.count = Integer(object, "count", 0, INT_MAX);
+            slow.lostMs = Number(object, "lostMs", 1e9);
+            slow.usualMs = Number(object, "usualMs", 1e6);
+            const auto causes = object.find("causes");
+            if (causes == object.end() || !causes->is_array()) return slow;
+            for (const Json& entry : *causes) {
+                if (!entry.is_object() || slow.causes.size() >= kSlowCauseLimit) break;
+                SlowCause cause;
+                cause.kind = static_cast<SlowKind>(Integer(entry, "kind", 0, static_cast<int>(SlowKind::CleanUp)));
+                cause.module = Text(entry, "module");
+                cause.frames = Integer(entry, "frames", 0, INT_MAX);
+                cause.ms = Number(entry, "ms", 1e9);
+                slow.causes.push_back(std::move(cause));
+            }
+            return slow;
+        }
+
         std::string SummaryJson(const Record& r) {
             const PerformanceProduct::BoostSettings& b = r.boost;
-            const Json root{
+            Json root{
                 {"format", kFormat},
                 {"finishedAt", r.finishedAt},
                 {"map", r.map},
@@ -120,6 +151,7 @@ namespace MatchHistory {
                   {"lightingRate", static_cast<int>(b.lightingRate)},
                   {"outOfSight", b.outOfSight},
                   {"ownHiddenBody", b.ownHiddenBody},
+                  {"reuseBounds", b.reuseBounds},
                   {"ambientMapEffects", b.ambientMapEffects},
                   {"stripVisualClutter", b.stripVisualClutter},
                   {"skipDepthPrePass", b.skipDepthPrePass},
@@ -132,8 +164,10 @@ namespace MatchHistory {
                   {"gamePriority", static_cast<int>(b.gamePriority)},
                   {"fullSpeedInBackground", b.fullSpeedInBackground},
                   {"gameScheduling", b.gameScheduling},
+                  {"holdProcessor", b.holdProcessor},
                   {"backgroundUsageChecks", b.backgroundUsageChecks},
                   {"fewerPopupChecks", b.fewerPopupChecks},
+                  {"fewerMouseMessages", b.fewerMouseMessages},
                   {"fewerBackgroundUpdates", b.fewerBackgroundUpdates},
                   {"fewerHelperJobs", b.fewerHelperJobs},
                   {"scriptCallCache", b.scriptCallCache},
@@ -143,6 +177,7 @@ namespace MatchHistory {
                   {"fasterGpuSync", b.fasterGpuSync},
                   {"d3d11StateCache", b.d3d11StateCache},
                   {"spinLocks", b.spinLocks},
+                  {"renderHandOff", b.renderHandOff},
                   {"flipPresentation", b.flipPresentation},
                   {"lowLatency", b.lowLatency},
                   {"asyncTick", static_cast<int>(b.asyncTick)},
@@ -150,6 +185,7 @@ namespace MatchHistory {
                   {"fastEvents", static_cast<int>(b.fastEvents)},
                   {"fastEventsAwakeMicroseconds", b.fastEventsAwakeMicroseconds}}},
             };
+            if (r.slowFrames.count > 0) root["slowFrames"] = SlowFramesJson(r.slowFrames);
             // Replace invalid UTF-8 in names instead of failing the whole save.
             return root.dump(1, ' ', false, Json::error_handler_t::replace);
         }
@@ -204,6 +240,7 @@ namespace MatchHistory {
                     b.lightingRate = static_cast<PerformanceProduct::UpdateRate>(Integer(*boost, "lightingRate", 0, 3));
                     b.outOfSight = Flag(*boost, "outOfSight");
                     b.ownHiddenBody = Flag(*boost, "ownHiddenBody");
+                    b.reuseBounds = Flag(*boost, "reuseBounds");
                     b.ambientMapEffects = Flag(*boost, "ambientMapEffects");
                     b.stripVisualClutter = Flag(*boost, "stripVisualClutter");
                     b.skipDepthPrePass = Flag(*boost, "skipDepthPrePass");
@@ -216,8 +253,10 @@ namespace MatchHistory {
                     b.gamePriority = static_cast<PerformanceProduct::GamePriority>(Integer(*boost, "gamePriority", 0, 2));
                     b.fullSpeedInBackground = Flag(*boost, "fullSpeedInBackground");
                     b.gameScheduling = Flag(*boost, "gameScheduling");
+                    b.holdProcessor = Flag(*boost, "holdProcessor");
                     b.backgroundUsageChecks = Flag(*boost, "backgroundUsageChecks");
                     b.fewerPopupChecks = Flag(*boost, "fewerPopupChecks");
+                    b.fewerMouseMessages = Flag(*boost, "fewerMouseMessages");
                     b.fewerBackgroundUpdates = Flag(*boost, "fewerBackgroundUpdates");
                     b.fewerHelperJobs = Flag(*boost, "fewerHelperJobs");
                     b.scriptCallCache = Flag(*boost, "scriptCallCache");
@@ -227,6 +266,7 @@ namespace MatchHistory {
                     b.fasterGpuSync = Flag(*boost, "fasterGpuSync");
                     b.d3d11StateCache = Flag(*boost, "d3d11StateCache");
                     b.spinLocks = Flag(*boost, "spinLocks");
+                    b.renderHandOff = Flag(*boost, "renderHandOff");
                     b.flipPresentation = Flag(*boost, "flipPresentation");
                     b.lowLatency = Flag(*boost, "lowLatency");
                     b.asyncTick = static_cast<PerformanceProduct::EngineSwitch>(Integer(*boost, "asyncTick", 0, 2));
@@ -234,6 +274,7 @@ namespace MatchHistory {
                     b.fastEvents = static_cast<PerformanceProduct::FastEvents>(Integer(*boost, "fastEvents", 0, 2));
                     b.fastEventsAwakeMicroseconds = Integer(*boost, "fastEventsAwakeMicroseconds", 40, 4000);
                 }
+                if (const auto slow = root.find("slowFrames"); slow != root.end() && slow->is_object()) r.slowFrames = ReadSlowFrames(*slow);
                 if (r.finishedAt <= 0 || r.frames == 0 || r.seconds <= 0.0) return false;
                 result = std::move(r);
                 return true;

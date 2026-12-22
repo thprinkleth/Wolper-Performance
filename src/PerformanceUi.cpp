@@ -31,8 +31,10 @@
 #include "Features/HudRefreshLimiter.h"
 #include "Features/LightingLimiter.h"
 #include "Features/MatchHistory.h"
+#include "Features/MouseMessages.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/ProcessorHold.h"
 #include "Features/SceneOptimizer.h"
 #include "Features/ScriptCallCache.h"
 #include "Features/ScriptVariables.h"
@@ -266,6 +268,11 @@ namespace {
         return profile;
     }
 
+    // Whether any option leaves a character's animation as it was on some frames.
+    bool HoldsAnimation(const PerformanceProduct::BoostSettings& b) {
+        return b.animationRate != PerformanceProduct::UpdateRate::EveryFrame || b.outOfSight || b.ownHiddenBody;
+    }
+
     struct BoostEstimate {
         float unboostedFps = 240.0f;
         float cpuWeight = 1.0f;
@@ -318,6 +325,10 @@ namespace {
         float HiddenBodyShare() const {
             const float skip = std::clamp(1.0f - PerformanceProduct::HiddenBodyUpdatesPerSecond(monitorHz) / unboostedFps, 0.0f, 1.0f);
             return 0.03f * skip * cpuWeight;
+        }
+
+        float ReuseBoundsShare() const {
+            return 0.010f * cpuWeight;
         }
 
         float AmbientMapShare() const {
@@ -384,6 +395,7 @@ namespace {
             add(RateShare(b.lightingRate, 0.024f));
             if (b.outOfSight) add(OutOfSightShare());
             if (b.ownHiddenBody) add(HiddenBodyShare());
+            if (b.reuseBounds && HoldsAnimation(b)) add(ReuseBoundsShare());
             if (b.ambientMapEffects) add(AmbientMapShare());
             if (b.stripVisualClutter) add(ClutterShare());
             if (b.skipDepthPrePass) add(DepthPrePassShare());
@@ -861,6 +873,19 @@ namespace {
         }
     }
 
+    void ProcessorHoldStatus() {
+        switch (ProcessorHold::CurrentStatus()) {
+            case ProcessorHold::Status::Active:
+                AddChange(UiWidgets::Tone::Success, "The game and graphics threads no longer step aside for other programs");
+                break;
+            case ProcessorHold::Status::Unsupported:
+                AddChange(UiWidgets::Tone::Warning, "Hold the CPU could not be turned on");
+                break;
+            default:
+                break;
+        }
+    }
+
     void UsageChecksStatus() {
         switch (UsageChecks::CurrentStatus()) {
             case UsageChecks::Status::Active:
@@ -881,6 +906,22 @@ namespace {
                 break;
             case TypingPopups::Status::Unsupported:
                 AddChange(UiWidgets::Tone::Warning, "Fewer typing pop-up checks is not supported by this game version");
+                break;
+            default:
+                break;
+        }
+    }
+
+    void MouseMessagesStatus() {
+        switch (MouseMessages::CurrentStatus()) {
+            case MouseMessages::Status::Waiting:
+                AddChange(UiWidgets::Tone::Neutral, "The game takes fewer mouse messages", "Starts while you aim.");
+                break;
+            case MouseMessages::Status::Active:
+                AddChange(UiWidgets::Tone::Success, "The game takes fewer mouse messages");
+                break;
+            case MouseMessages::Status::Unsupported:
+                AddChange(UiWidgets::Tone::Warning, "Fewer mouse messages could not be turned on");
                 break;
             default:
                 break;
@@ -1022,6 +1063,15 @@ namespace {
                 break;
             default:
                 break;
+        }
+    }
+
+    void RenderHandOffStatus() {
+        if (!PerformanceProduct::state.boost.renderHandOff || !EngineOptions::LookupDone()) return;
+        if (EngineOptions::RenderHandOffActive()) {
+            AddChange(UiWidgets::Tone::Success, "The render thread picks up new work without being woken for it");
+        } else if (!EngineOptions::HasRenderHandOff()) {
+            AddChange(UiWidgets::Tone::Warning, "Faster render hand-off is not supported by this game version");
         }
     }
 
@@ -1321,8 +1371,10 @@ namespace {
         if (boost.gamePriority != PerformanceProduct::GamePriority::Default) AddChange(UiWidgets::Tone::Success, "The game goes first when programs compete for the CPU");
         FullSpeedStatus();
         GameSchedulingStatus();
+        ProcessorHoldStatus();
         UsageChecksStatus();
         TypingPopupsStatus();
+        MouseMessagesStatus();
         LowLatencyStatus();
         const std::size_t systemCount = g_changes.size();
         HudRefreshStatus();
@@ -1345,6 +1397,7 @@ namespace {
         GpuSyncStatus();
         D3d11StateCacheStatus();
         SpinLocksStatus();
+        RenderHandOffStatus();
 
         UiWidgets::BeginColumns("changeColumns", 2, ImGui::GetFontSize() * 24.0f);
         ChangeList("System", 0, systemCount);
@@ -1371,6 +1424,9 @@ namespace {
         EngineOptions::RequestLookup();
         SceneOptimizer::RequestLookup();
         const bool found = EngineOptions::LookupDone();
+        if (found && EngineOptions::HasRenderHandOff()) {
+            SwitchRow("Faster render hand-off", &boost.renderHandOff, HintNote(help, "The render thread watches for new work for a moment before it sleeps, so the game thread no longer has to wake it for every piece of work.", UiWidgets::Tone::Info, "A few percent more FPS"));
+        }
         if (found && EngineOptions::HasAsyncTick()) {
             bool asyncTick = boost.asyncTick == PerformanceProduct::EngineSwitch::GameDefault ? EngineOptions::AsyncTickByDefault() : boost.asyncTick == PerformanceProduct::EngineSwitch::On;
             if (SwitchRow("Parallel game updates", &asyncTick, HintNote(help, "Spreads actor updates across multiple CPU cores at once.", UiWidgets::Tone::Neutral, "Results vary by PC"))) {
@@ -1472,6 +1528,13 @@ namespace {
         SwitchRow("Slower hidden body", &boost.ownHiddenBody, HintFps(help, "In first person, animates your own hidden third-person body once per screen refresh instead of every frame.", g_estimate.HiddenBodyShare()));
         UiWidgets::EndSection();
 
+        UiWidgets::BeginSection("All characters");
+        const bool holdsAnimation = HoldsAnimation(boost);
+        if (!holdsAnimation) ImGui::BeginDisabled();
+        SwitchRow("Fewer size checks", &boost.reuseBounds, HintFps(help, "Measures how much room a character takes up only when its pose or facing changes, not on every frame. Works with the slower animation options above.", g_estimate.ReuseBoundsShare()));
+        if (!holdsAnimation) ImGui::EndDisabled();
+        UiWidgets::EndSection();
+
         UiWidgets::BeginSection("Scene");
         SwitchRow("Strip visual clutter", &boost.stripVisualClutter, HintFps(help, "Turns off camera effects, ragdolls, foliage sway, and extra shadows and lights left on at Low. Fog, foliage, and props stay.", g_estimate.ClutterShare()));
         const char* prePassHelp = g_estimate.gpuBound ? HintNote(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", UiWidgets::Tone::Warning, "Best when CPU-bound (you look GPU-bound)") : HintFps(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", g_estimate.DepthPrePassShare());
@@ -1517,8 +1580,10 @@ namespace {
         const char* bgSpeedHelp = g_estimate.hardware.hybridCpu ? HintNote(help, "Stops Windows from throttling the game onto slower efficiency cores when unfocused.", UiWidgets::Tone::Info, "Prevents hybrid-CPU slowdowns") : HintNote(help, "Stops Windows from throttling the game onto slower efficiency cores when unfocused.", UiWidgets::Tone::Neutral, "Only needed on hybrid Intel CPUs");
         SwitchRow("Full speed in the background", &boost.fullSpeedInBackground, bgSpeedHelp);
         SwitchRow("Priority game scheduling", &boost.gameScheduling, HintNote(help, "Registers game threads with Windows Game Mode and sets a 0.5 ms timer for smoother pacing.", UiWidgets::Tone::Info, "Better 1% lows"));
+        SwitchRow("Hold the CPU", &boost.holdProcessor, HintNote(help, "The game and the graphics driver step aside for other programs several times a frame, and Windows can then hold the game back for 20 ms or more. This keeps them running.", UiWidgets::Tone::Info, "Fewer hitches"));
         SwitchRow("Usage checks in the background", &boost.backgroundUsageChecks, HintNote(help, "Moves the game's periodic CPU usage checks off the main thread.", UiWidgets::Tone::Info, "Fewer micro-stutters"));
         SwitchRow("Fewer typing pop-up checks", &boost.fewerPopupChecks, HintFps(help, "Stops the game from polling Windows for typing pop-ups every single frame.", g_estimate.PopupChecksShare()));
+        SwitchRow("Fewer mouse messages while you aim", &boost.fewerMouseMessages, HintNote(help, "With no pointer on screen, the game takes the pointer's position from Windows 20 times a second instead of 250. Aim reads the mouse directly and stays the same.", UiWidgets::Tone::Info, "For mice that report very often"));
         UiWidgets::EndSection();
     }
 
@@ -1640,6 +1705,7 @@ namespace {
         UiWidgets::ValueRow("Memory", report->memory.c_str());
         UiWidgets::ValueRow("Graphics card", report->graphics.c_str());
         if (!report->display.empty()) UiWidgets::ValueRow("Display", report->display.c_str());
+        if (!report->displayDelay.empty()) UiWidgets::ValueRow("Display delay", report->displayDelay.c_str(), "From a finished frame to the screen");
         UiWidgets::EndSection();
 
         UiWidgets::BeginSection("Suggestions");
