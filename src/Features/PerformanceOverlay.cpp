@@ -594,44 +594,33 @@ ImVec2 PerformancePanelAnchor(const PerformanceProduct::Position position) {
 }
 
 PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformanceMonitor::Snapshot& snapshot) {
-    constexpr float kLargest = 0.86f;
     const PerformanceProduct::State& state = PerformanceProduct::state;
     const bool compact = state.layout == PerformanceProduct::Layout::Compact;
     const bool turned = IsCompactSidePosition();
-    // The panel's size when it was last drawn, at that scale.
-    static ImVec2 size;
-    static float scale = kLargest;
-    static bool sizeIsCompact = false;
-    if (size.x <= 0.0f || sizeIsCompact != compact) {
-        size = (compact ? ImVec2(220.0f, 34.0f) : ImVec2(kPanelWidth, 240.0f)) * kLargest;
-        scale = kLargest;
-    }
-    sizeIsCompact = compact;
-
     const ImVec2 screen = screenMaximum - screenMinimum;
-    ImVec2 whole = turned ? ImVec2(size.y, size.x) : size;
-    const float fit = std::min((screen.x - kScreenMargin * 2.0f) / whole.x, (screen.y - kScreenMargin * 2.0f) / whole.y);
-    // Text and gaps snap to whole pixels, so the panel does not shrink evenly
-    // and an exact fit would jump between two scales.
-    constexpr float kLooseFit = 1.06f;
-    if (fit < 1.0f || (fit > kLooseFit && scale < kLargest)) {
-        const float fitted = std::clamp(scale * fit, 0.1f, kLargest);
-        whole *= fitted / scale;
-        size *= fitted / scale;
-        scale = fitted;
+    const float scale = screen.x / (std::max)(1.0f, ImGui::GetIO().DisplaySize.x);
+    const ImVec2 margin(kScreenMargin * scale, kScreenMargin * scale);
+    // The panel's size when it was last drawn, and the scale it had.
+    static ImVec2 size;
+    static float sizeScale = 0.0f;
+    static bool sizeIsCompact = false;
+    if (sizeScale <= 0.0f || sizeIsCompact != compact) {
+        size = compact ? ImVec2(220.0f, 34.0f) : ImVec2(kPanelWidth, 240.0f);
+        sizeScale = 1.0f;
     }
-    const ImVec2 half = whole * 0.5f;
+    size *= scale / sizeScale;
+    sizeScale = scale;
+    sizeIsCompact = compact;
+    const ImVec2 half = (turned ? ImVec2(size.y, size.x) : size) * 0.5f;
 
     ImVec2 center;
     if (state.position == PerformanceProduct::Position::Custom) {
         center = screenMinimum + ImVec2(state.customSpot.x, state.customSpot.y) * screen;
     } else {
         const ImVec2 anchor = PerformancePanelAnchor(state.position);
-        center = screenMinimum + half + ImVec2(kScreenMargin, kScreenMargin) + (screen - half * 2.0f - ImVec2(kScreenMargin, kScreenMargin) * 2.0f) * anchor;
+        center = screenMinimum + half + margin + (screen - half * 2.0f - margin * 2.0f) * anchor;
     }
-    const ImVec2 nearest = screenMinimum + half + ImVec2(kScreenMargin, kScreenMargin);
-    const ImVec2 farthest = screenMaximum - half - ImVec2(kScreenMargin, kScreenMargin);
-    center = ImMax(nearest, ImMin(center, farthest));
+    center = ImMax(screenMinimum + half + margin, ImMin(center, screenMaximum - half - margin));
 
     // A turned panel is laid out level in the middle of the screen, where
     // nothing clips it, and then turned into its place.
@@ -663,7 +652,7 @@ PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, 
     ImGui::SetCursorScreenPos(cursor);
     g_scale = 1.0f;
 
-    if (turned) RotateCompactSideOverlay(window, screenMinimum, screen, kScreenMargin);
+    if (turned) RotateCompactSideOverlay(window, screenMinimum, screen, margin.x);
     return {center - half, center + half};
 }
 

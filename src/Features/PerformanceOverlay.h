@@ -16,9 +16,9 @@ struct PerformancePanelRect {
     ImVec2 maximum;
 };
 
-// Draws the panel with these numbers at its place on a small screen, inside
-// the current window. It is drawn larger than to scale, so it can be read, and
-// smaller where it would not fit. It takes no input.
+// Draws the panel with these numbers at its place on a small picture of the
+// screen, inside the current window and to the picture's scale. It takes no
+// input.
 PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformanceMonitor::Snapshot& snapshot);
 
 // Lets the player drag the panel to a custom spot. The caller closes the menu.

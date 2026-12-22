@@ -77,7 +77,7 @@ namespace {
         for (const PositionSpot& spot : kPositionSpots) {
             if (spot.position == PerformanceProduct::state.position) return spot.name;
         }
-        return "Custom";
+        return "Own position";
     }
 
     // What the preview shows: the running match, or outside one the numbers of
@@ -210,23 +210,12 @@ namespace {
         }
     }
 
-    // An arrow running back round to where it started.
-    void DrawResetIcon(ImDrawList* draw, const ImVec2 center, const float size, const ImU32 color, int) {
-        constexpr float kStart = 3.9f;
-        const float radius = size * 0.95f;
-        draw->PathArcTo(center, radius, kStart, kStart + 5.2f, 32);
-        draw->PathStroke(color, ImDrawFlags_None, size * 0.17f);
-        const ImVec2 tip(center.x + std::cos(kStart) * radius, center.y + std::sin(kStart) * radius);
-        const float head = size * 0.62f;
-        draw->AddTriangleFilled(ImVec2(tip.x - head * 0.35f, tip.y + head * 0.75f), ImVec2(tip.x - head * 0.45f, tip.y - head * 0.55f), ImVec2(tip.x + head * 0.8f, tip.y + head * 0.45f), color);
-    }
-
     void WritePercent(const float share, char* buffer, const std::size_t size) {
         std::snprintf(buffer, size, "%.0f%%", share * 100.0f);
     }
 
-    void WriteWhole(const float value, char* buffer, const std::size_t size) {
-        std::snprintf(buffer, size, "%.0f", value);
+    void WriteFps(const float value, char* buffer, const std::size_t size) {
+        std::snprintf(buffer, size, "%.0f FPS", value);
     }
 
     // The interval a refresh amount rounds to.
@@ -238,42 +227,29 @@ namespace {
         std::snprintf(buffer, size, "%d ms", RefreshInterval(milliseconds));
     }
 
-    // The panel's own settings as dials, `perRow` side by side.
-    void PanelDials(const int perRow, const float gap) {
+    void PanelDials() {
         auto& state = PerformanceProduct::state;
-        int index = 0;
-        const float left = ImGui::GetCursorPosX();
-        // Each child of a row starts at the row's left edge.
-        const auto next = [&] {
-            if (index % perRow != 0) {
-                ImGui::SameLine(0.0f, gap);
-            } else if (index > 0) {
-                ImGui::SetCursorPos(ImVec2(left, ImGui::GetCursorPosY() + gap));
-            }
-            ++index;
-        };
-
-        next();
+        UiWidgets::BeginDials(3);
         UiWidgets::DialSwitch("Show in game", DrawEyeIcon, 0, &state.enabled);
         ImGui::BeginDisabled(!state.enabled);
         static constexpr UiWidgets::Segment kLayouts[] = {{"One line"}, {"Expanded", nullptr, true, "Adds details and a graph."}};
         int layout = state.layout == PerformanceProduct::Layout::Compact ? 0 : 1;
-        next();
         if (UiWidgets::DialChoice("performanceLayout", "Layout", DrawLayoutIcon, kLayouts, IM_ARRAYSIZE(kLayouts), &layout)) state.layout = layout == 0 ? PerformanceProduct::Layout::Compact : PerformanceProduct::Layout::Expanded;
-        next();
         UiWidgets::DialAmount("performanceOpacity", "Background", &state.opacity, 0.35f, 1.0f, WritePercent, "How solid the panel's background is.");
-        float targetFps = static_cast<float>(state.targetFps);
-        next();
-        if (UiWidgets::DialAmount("performanceTargetFps", "Target FPS", &targetFps, 30.0f, 360.0f, WriteWhole, "Used for stability calculation.")) state.targetFps = static_cast<int>(std::round(targetFps));
-        // The dial keeps the pointer's own amount while it turns, and the
-        // setting the step it rounds to.
-        static float interval = 0.0f;
-        if (RefreshInterval(interval) != state.updateIntervalMs) interval = static_cast<float>(state.updateIntervalMs);
-        next();
-        if (UiWidgets::DialAmount("performanceUpdateInterval", "Refresh every", &interval, 50.0f, 1000.0f, WriteInterval)) state.updateIntervalMs = RefreshInterval(interval);
-        next();
-        if (UiWidgets::DialButton("Reset stats", DrawResetIcon, 0, "Resets the averages, lows, and peaks of this match.", PerformanceMonitor::GetSnapshot().matchActive)) PerformanceMonitor::RestartMatchStatistics();
         ImGui::EndDisabled();
+        UiWidgets::EndDials();
+    }
+
+    // Options that depend on the one above them stand further in and grey out
+    // while it is off.
+    void BeginDependent(const bool available) {
+        ImGui::Indent(UiWidgets::RingIndent());
+        ImGui::BeginDisabled(!available);
+    }
+
+    void EndDependent() {
+        ImGui::EndDisabled();
+        ImGui::Unindent(UiWidgets::RingIndent());
     }
 
     // A readout that only the expanded panel shows greys out on the one-line
@@ -284,96 +260,122 @@ namespace {
         ImGui::EndDisabled();
     }
 
-    void PanelReadouts() {
+    void FrameReadouts() {
         auto& state = PerformanceProduct::state;
-        UiWidgets::BeginColumns("readouts", 4, ImGui::GetFontSize() * 11.0f);
-        // Each column is its own child window, so the disabled scope cannot
-        // span the column break.
-        const auto column = [&](void (*draw)(PerformanceProduct::State&)) {
-            ImGui::BeginDisabled(!state.enabled);
-            draw(state);
-            ImGui::EndDisabled();
-        };
-        column([](PerformanceProduct::State& state) {
-            UiWidgets::BeginRings("Frame rate");
-            UiWidgets::RingSwitch("FPS", &state.showFps);
-            UiWidgets::RingSwitch("10-second average", &state.showRollingTenSecondAverageFps);
-            UiWidgets::RingSwitch("Match average", &state.showAverageFps);
-            UiWidgets::RingSwitch("Highest FPS", &state.showHighestFps);
-            UiWidgets::RingSwitch("1% low", &state.showOnePercentLow);
-            UiWidgets::RingSwitch("0.1% low", &state.showPointOnePercentLow);
-            UiWidgets::EndRings();
-        });
-        UiWidgets::NextColumn();
-        column([](PerformanceProduct::State& state) {
-            UiWidgets::BeginRings("Frame times");
-            UiWidgets::RingSwitch("Frame time", &state.showFrameTime);
-            UiWidgets::RingSwitch("GPU time", &state.showGpuTime, "Time the graphics card spends drawing each frame. DirectX 11 only.");
-            UiWidgets::RingSwitch("Game thread time", &state.showGameTime, "Time the game spends updating each frame on the CPU.");
-            UiWidgets::RingSwitch("Worst frame", &state.showWorstFrame);
-            UiWidgets::RingSwitch("Hitches", &state.showHitches, "Frames slower than 33 ms.");
-            UiWidgets::RingSwitch("Stability", &state.showStability, "Share of frames at the target or above.");
-            ExpandedReadout("Graph", &state.showGraph, "Graph of the last 12 seconds.");
-            UiWidgets::EndRings();
-        });
-        UiWidgets::NextColumn();
-        column([](PerformanceProduct::State& state) {
-            UiWidgets::BeginRings("Match");
-            UiWidgets::RingSwitch("Ping", &state.showPing);
-            ExpandedReadout("Ping details", &state.showPingStats, "Average, jitter, and worst.");
-            UiWidgets::RingSwitch("Match time", &state.showMatchTime);
-            UiWidgets::EndRings();
-        });
-        UiWidgets::NextColumn();
-        column([](PerformanceProduct::State& state) {
-            UiWidgets::BeginRings("System");
-            UiWidgets::RingSwitch("CPU usage", &state.showCpu);
-            UiWidgets::RingSwitch("Memory", &state.showMemory);
-            UiWidgets::RingSwitch("Video memory", &state.showVram);
-            ExpandedReadout("Graphics card", &state.showGpu, nullptr);
-            ExpandedReadout("Display", &state.showDisplay, "Resolution and refresh rate.");
-            UiWidgets::EndRings();
-        });
-        UiWidgets::EndColumns();
+        UiWidgets::BeginRings("Frame rate");
+        UiWidgets::RingSwitch("FPS", &state.showFps);
+        UiWidgets::RingSwitch("10-second average", &state.showRollingTenSecondAverageFps);
+        UiWidgets::RingSwitch("Match average", &state.showAverageFps);
+        UiWidgets::RingSwitch("Highest FPS", &state.showHighestFps);
+        UiWidgets::RingSwitch("1% low", &state.showOnePercentLow);
+        UiWidgets::RingSwitch("0.1% low", &state.showPointOnePercentLow);
+        UiWidgets::EndRings();
+
+        UiWidgets::BeginRings("Frame times");
+        UiWidgets::RingSwitch("Frame time", &state.showFrameTime);
+        UiWidgets::RingSwitch("GPU time", &state.showGpuTime, "Time the graphics card spends drawing each frame. DirectX 11 only.");
+        UiWidgets::RingSwitch("Game thread time", &state.showGameTime, "Time the game spends updating each frame on the CPU.");
+        UiWidgets::RingSwitch("Worst frame", &state.showWorstFrame);
+        UiWidgets::RingSwitch("Hitches", &state.showHitches, "Frames slower than 33 ms.");
+        ExpandedReadout("Graph", &state.showGraph, "Graph of the last 12 seconds.");
+        UiWidgets::RingSwitch("Stability", &state.showStability, "Share of frames at the target or above.");
+        BeginDependent(state.showStability);
+        float targetFps = static_cast<float>(state.targetFps);
+        if (UiWidgets::RingAmount("performanceTargetFps", "Target", &targetFps, 30.0f, 360.0f, WriteFps, "The frame rate stability is measured against.")) state.targetFps = static_cast<int>(std::round(targetFps));
+        EndDependent();
+        UiWidgets::EndRings();
     }
 
-    // The panel on the player's screen with its settings beside it, and under
-    // them what it shows. Returns true when the menu should close for a panel
-    // move.
-    bool RenderPanelView() {
-        const float fontSize = ImGui::GetFontSize();
-        const ImVec2 display = ImGui::GetIO().DisplaySize;
-        const ImVec2 dial = UiWidgets::DialSize();
-        const float width = ImGui::GetContentRegionAvail().x;
-        const float gap = std::round(fontSize * 2.4f);
-        const float dialGap = std::round(fontSize * 1.1f);
-        const float shape = std::clamp(display.x / (std::max)(display.y, 1.0f), 1.2f, 2.4f);
-        // The preview is as large as the page's height allows beside at least
-        // two dials.
-        const float narrowDials = dial.x * 2.0f + dialGap;
-        const float previewWidth = std::floor((std::min)(width - gap - narrowDials, fontSize * 23.5f * shape));
-        const ImVec2 preview(previewWidth, std::floor(previewWidth / shape));
-        const float beside = width - previewWidth - gap;
-        const int perRow = beside >= dial.x * 3.0f + dialGap * 2.0f ? 3 : 2;
-        const int rows = 6 / perRow;
-        const ImVec2 dials(dial.x * static_cast<float>(perRow) + dialGap * static_cast<float>(perRow - 1), (dial.y + dialGap) * static_cast<float>(rows) - dialGap + ImGui::GetStyle().ItemSpacing.y * static_cast<float>(rows - 1));
+    void OtherReadouts() {
+        auto& state = PerformanceProduct::state;
+        UiWidgets::BeginRings("Match");
+        UiWidgets::RingSwitch("Ping", &state.showPing);
+        ExpandedReadout("Ping details", &state.showPingStats, "Average, jitter, and worst.");
+        UiWidgets::RingSwitch("Match time", &state.showMatchTime);
+        UiWidgets::EndRings();
 
-        const ImVec2 origin = ImGui::GetCursorPos();
-        PanelPreview(preview);
+        UiWidgets::BeginRings("System");
+        UiWidgets::RingSwitch("CPU usage", &state.showCpu);
+        UiWidgets::RingSwitch("Memory", &state.showMemory);
+        UiWidgets::RingSwitch("Video memory", &state.showVram);
+        ExpandedReadout("Graphics card", &state.showGpu, nullptr);
+        ExpandedReadout("Display", &state.showDisplay, "Resolution and refresh rate.");
+        UiWidgets::EndRings();
+
+        UiWidgets::BeginRings("Numbers");
+        // The ring keeps the pointer's own amount while it turns, and the
+        // setting the step it rounds to.
+        static float interval = 0.0f;
+        if (RefreshInterval(interval) != state.updateIntervalMs) interval = static_cast<float>(state.updateIntervalMs);
+        if (UiWidgets::RingAmount("performanceUpdateInterval", "Refresh every", &interval, 50.0f, 1000.0f, WriteInterval)) state.updateIntervalMs = RefreshInterval(interval);
+        UiWidgets::EndRings();
+    }
+
+    // Groups of readouts in up to `columns` columns, greyed out while the
+    // panel is off.
+    void Readouts(const int columns, const bool frames, const bool others) {
+        const float fontSize = ImGui::GetFontSize();
+        ImGui::Dummy(ImVec2(0.0f, std::round(fontSize * 0.3f)));
+        ImGui::BeginDisabled(!PerformanceProduct::state.enabled);
+        UiWidgets::BeginGroups(columns, fontSize * 9.8f);
+        if (frames) FrameReadouts();
+        if (others) OtherReadouts();
+        UiWidgets::EndGroups();
+        ImGui::EndDisabled();
+    }
+
+    // Under the preview: where the panel is, and what to do with it. Returns
+    // true when the player wants to move it on the real screen.
+    bool PreviewCaption(const float width) {
+        const float fontSize = ImGui::GetFontSize();
         const ImVec2 line = ImGui::GetCursorScreenPos();
         ImFont* strong = OverlayMenuTheme::StrongFont();
-        ImGui::SetCursorScreenPos(ImVec2(line.x + strong->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, PositionName()).x + std::round(fontSize * 0.8f), line.y));
+        const float height = ImGui::GetFrameHeight();
         ImGui::BeginDisabled(!PerformanceProduct::state.enabled);
-        const bool move = UiWidgets::SmallButton("Drag on the whole screen");
-        const float nameY = std::floor(line.y + (ImGui::GetItemRectSize().y - fontSize) * 0.5f) - 1.0f;
-        ImGui::GetWindowDrawList()->AddText(strong, fontSize, ImVec2(line.x, nameY), ImGui::GetColorU32(Palette::Text), PositionName());
+        ImGui::GetWindowDrawList()->AddText(strong, fontSize, ImVec2(line.x, std::floor(line.y + (height - fontSize) * 0.5f) - 1.0f), ImGui::GetColorU32(Palette::Text), PositionName());
+        ImGui::SetCursorScreenPos(ImVec2(line.x + std::ceil(strong->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, PositionName()).x) + std::round(fontSize * 0.8f), line.y));
+        const bool move = UiWidgets::Button("Drag on the whole screen");
         ImGui::EndDisabled();
-        const float below = ImGui::GetCursorPosY();
 
-        ImGui::SetCursorPos(ImVec2(origin.x + preview.x + gap + std::floor((beside - dials.x) * 0.5f), origin.y + std::floor((std::max)(0.0f, (preview.y - dials.y) * 0.5f))));
-        PanelDials(perRow, dialGap);
-        ImGui::SetCursorPos(ImVec2(origin.x, (std::max)(below, ImGui::GetCursorPosY()) + std::round(fontSize * 0.5f)));
-        PanelReadouts();
+        ImGui::SetCursorScreenPos(ImVec2(line.x + width - UiWidgets::ButtonWidth("Reset stats"), line.y));
+        ImGui::BeginDisabled(!PerformanceMonitor::GetSnapshot().matchActive);
+        if (UiWidgets::Button("Reset stats")) PerformanceMonitor::RestartMatchStatistics();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip("Resets the averages, lows, and peaks of this match.");
+        ImGui::SetCursorScreenPos(line);
+        ImGui::Dummy(ImVec2(width, height));
+        return move;
+    }
+
+    // The panel on the player's screen, its settings beside it, and what it
+    // shows under those. On a page with fewer columns the frame readouts stand
+    // under the smaller screen instead. Returns true when the menu should
+    // close for a panel move.
+    bool RenderPanelView() {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float shape = std::clamp(display.x / (std::max)(display.y, 1.0f), 1.2f, 2.4f);
+        const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        const bool allBeside = grid.columns == 4;
+        const float caption = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeight();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float previewWidth = std::floor((std::min)(grid.Span((std::max)(1, grid.columns - 1)), (UiWidgets::PageRoom() - caption) * shape));
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        UiWidgets::BeginRegion(origin, previewWidth);
+        PanelPreview(ImVec2(previewWidth, std::floor(previewWidth / shape)));
+        const bool move = PreviewCaption(previewWidth);
+        if (!allBeside) Readouts(2, true, false);
+        float bottom = UiWidgets::EndRegion();
+
+        const float left = previewWidth + grid.gap;
+        if (grid.columns > 1) {
+            UiWidgets::BeginRegion(ImVec2(origin.x + left, origin.y), width - left);
+        } else {
+            UiWidgets::BeginRegion(ImVec2(origin.x, bottom + grid.gap), width);
+        }
+        PanelDials();
+        Readouts(grid.columns == 3 ? 1 : 2, allBeside, true);
+        bottom = (std::max)(bottom, UiWidgets::EndRegion());
+        ImGui::Dummy(ImVec2(width, bottom - origin.y));
         if (move) BeginPerformancePanelMove();
         return move;
     }
@@ -1357,13 +1359,9 @@ namespace {
             {"maximum", "Maximum", "Pushes every safe FPS tweak, including simpler effects, while the HUD and animation stay smooth. Switch to Recommended if it ever feels unstable.", PerformanceProduct::BoostProfile::Maximum, 3},
             {"custom", "Custom", "Your own mix. Changing any option below starts it from the profile you are on.", PerformanceProduct::BoostProfile::Custom, -1},
         };
-        constexpr int kCount = IM_ARRAYSIZE(kProfiles);
         auto& state = PerformanceProduct::state;
-        const float gap = std::round(ImGui::GetFontSize() * 1.2f);
-        UiWidgets::CenterDials(kCount, gap);
-        for (int index = 0; index < kCount; ++index) {
-            const ProfileChoice& choice = kProfiles[index];
-            if (index > 0) ImGui::SameLine(0.0f, gap);
+        UiWidgets::BeginDials(IM_ARRAYSIZE(kProfiles));
+        for (const ProfileChoice& choice : kProfiles) {
             const bool selected = state.boostProfile == choice.profile;
             // Custom has options to estimate only while it is on.
             const bool custom = choice.profile == PerformanceProduct::BoostProfile::Custom;
@@ -1381,6 +1379,7 @@ namespace {
             state.boostProfile = choice.profile;
             if (!custom) state.boost = PerformanceProduct::BoostPreset(choice.profile);
         }
+        UiWidgets::EndDials();
     }
 
     using Readout = bool PerformanceProduct::State::*;
@@ -1469,12 +1468,9 @@ namespace {
     int SetupChoiceRow(const char* title, const SetupChoice* choices, const int count, const int selected, const UiWidgets::TileIconFn icon) {
         UiWidgets::SubHeader(title);
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        const float gap = std::round(ImGui::GetFontSize() * 0.4f);
-        UiWidgets::CenterDials(count, gap);
+        UiWidgets::BeginDials(count, true);
         int picked = -1;
-        for (int index = 0; index < count; ++index) {
-            const SetupChoice& choice = choices[index];
-            if (index > 0) ImGui::SameLine(0.0f, gap);
+        for (const SetupChoice& choice : std::span(choices, static_cast<std::size_t>(count))) {
             UiWidgets::DialContent content;
             content.text = choice.estimate ? choice.estimate->text : nullptr;
             content.amount = choice.estimate ? choice.estimate->amount : 0.0f;
@@ -1483,6 +1479,7 @@ namespace {
             content.detail = choice.detail;
             if (UiWidgets::DialOption(choice.id, choice.title, content, nullptr, choice.value == selected)) picked = choice.value;
         }
+        UiWidgets::EndDials();
         ImGui::Dummy(ImVec2(0.0f, std::round(ImGui::GetFontSize() * 0.6f)));
         return picked;
     }
@@ -1558,18 +1555,6 @@ namespace {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - buttonWidth);
         if (UiWidgets::Button("Done", ImVec2(buttonWidth, ImGui::GetFrameHeight()), UiWidgets::ButtonKind::Primary)) state.setupDone = true;
         SetupSheet::End();
-    }
-
-    // Options that depend on the one above them stand further in and grey out
-    // while it is off.
-    void BeginDependent(const bool available) {
-        ImGui::Indent(UiWidgets::RingIndent());
-        ImGui::BeginDisabled(!available);
-    }
-
-    void EndDependent() {
-        ImGui::EndDisabled();
-        ImGui::Unindent(UiWidgets::RingIndent());
     }
 
     // An option this PC or game cannot have, which reads off.
@@ -1841,41 +1826,8 @@ namespace {
         UiWidgets::EndRings();
     }
 
-    // The options in as many columns as fit, each group whole. `column` is
-    // where a group stands on a page of one, two, three, or four columns.
-    struct OptionGroup {
-        void (*draw)();
-        int column[4];
-    };
-
-    void OptionColumns() {
-        static constexpr OptionGroup kGroups[] = {
-            {EngineOptionRings, {0, 0, 0, 0}}, {CoreOptionRings, {0, 0, 0, 1}}, {MemoryOptionRings, {0, 0, 1, 1}}, {DisplayOptionRings, {0, 0, 1, 1}}, {WindowsOptionRings, {0, 1, 1, 2}}, {HudOptionRings, {0, 1, 1, 2}}, {FrameRateLimitRings, {0, 1, 2, 2}}, {CharacterOptionRings, {0, 1, 2, 3}}, {SceneOptionRings, {0, 1, 2, 3}},
-        };
-        // Wide enough for the longest name.
-        const float narrowest = ImGui::GetFontSize() * 20.0f;
-        const int count = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / narrowest), 1, 4);
-        UiWidgets::BeginColumns("options", count, 0.0f);
-        int column = 0;
-        for (const OptionGroup& group : kGroups) {
-            if (group.column[count - 1] != column) {
-                column = group.column[count - 1];
-                UiWidgets::NextColumn();
-            }
-            group.draw();
-        }
-        UiWidgets::EndColumns();
-    }
-
-    // A fact about the PC: its name, and what was read beside it.
-    void PcFact(const char* label, const std::string& value, const std::string& detail = {}) {
-        if (value.empty()) return;
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float fontSize = ImGui::GetFontSize();
-        ImGui::GetWindowDrawList()->AddText(at, ImGui::GetColorU32(Palette::TextMuted), label);
-        ImGui::SetCursorScreenPos(ImVec2(at.x + fontSize * 7.5f, at.y));
-        ImGui::TextUnformatted(value.c_str());
-        if (!detail.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) UiWidgets::Tooltip(detail.c_str());
+    void PcFact(const char* label, const std::string& value, const char* detail = nullptr) {
+        if (!value.empty()) UiWidgets::RingFact(label, value.c_str(), detail);
     }
 
     void Finding(const SystemCheck::Finding& finding) {
@@ -1911,39 +1863,72 @@ namespace {
     // The check runs once per session on a worker; Check again repeats it.
     void YourPc() {
         const std::shared_ptr<const SystemCheck::Report> report = SystemCheck::Latest();
-        UiWidgets::BeginColumns("pc", 2, ImGui::GetFontSize() * 24.0f);
-        UiWidgets::SectionHeader("Your PC", "Read from this PC and its Windows settings.");
-        if (!report) {
+        UiWidgets::BeginRings("Your PC", "Read from this PC and its Windows settings.");
+        if (report) {
+            PcFact("Processor", report->processor, report->processorDetail.c_str());
+            PcFact("Memory", report->memory);
+            PcFact("Graphics card", report->graphics);
+            PcFact("Display", report->display);
+            PcFact("Display delay", report->displayDelay, "From a finished frame to the screen");
+        } else {
             UiWidgets::StatusLine(UiWidgets::Tone::Neutral, "Checking this PC", nullptr, true);
-            UiWidgets::EndColumns();
-            return;
         }
-        PcFact("Processor", report->processor, report->processorDetail);
-        PcFact("Memory", report->memory);
-        PcFact("Graphics card", report->graphics);
-        PcFact("Display", report->display);
-        PcFact("Display delay", report->displayDelay, "From a finished frame to the screen");
-        UiWidgets::NextColumn();
+        UiWidgets::EndRings();
+    }
 
-        UiWidgets::SectionHeader("Suggestions");
-        for (const SystemCheck::Finding& finding : report->findings)
-            Finding(finding);
+    void Suggestions() {
+        const std::shared_ptr<const SystemCheck::Report> report = SystemCheck::Latest();
+        UiWidgets::BeginRings("Suggestions");
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, std::round(ImGui::GetFontSize() * 0.35f)));
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
         const bool liveFinding = LiveFindings();
-        if (report->findings.empty() && !liveFinding) UiWidgets::StatusLine(UiWidgets::Tone::Success, "Nothing to change on this PC");
-        if (SystemCheck::Running()) {
-            UiWidgets::StatusLine(UiWidgets::Tone::Neutral, "Checking again", nullptr, true);
+        if (report) {
+            for (const SystemCheck::Finding& finding : report->findings)
+                Finding(finding);
+            if (report->findings.empty() && !liveFinding) UiWidgets::StatusLine(UiWidgets::Tone::Success, "Nothing to change on this PC");
+        }
+        if (!report || SystemCheck::Running()) {
+            UiWidgets::StatusLine(UiWidgets::Tone::Neutral, report ? "Checking again" : "Checking this PC", nullptr, true);
         } else if (UiWidgets::SmallButton("Check again")) {
             SystemCheck::Latest(true);
         }
-        UiWidgets::EndColumns();
+        ImGui::PopStyleVar();
+        UiWidgets::EndRings();
     }
 
-    // The profiles, then every option as the profile sets it.
+    // The profiles beside what is known about the PC, then every option as
+    // the profile sets it. What has no room beside the profiles follows the
+    // options.
     void RenderBoostView() {
         RefreshBoostEstimate();
-        ProfileDials();
-        OptionColumns();
-        YourPc();
+        const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const bool pcBeside = grid.columns >= 3;
+        const bool suggestionsBeside = grid.columns >= 4;
+        float bottom = origin.y;
+        const auto column = [&](const int first, const int count, void (*draw)()) {
+            UiWidgets::BeginRegion(ImVec2(origin.x + grid.Span(first) + (first > 0 ? grid.gap : 0.0f), origin.y), grid.Span(count));
+            draw();
+            bottom = (std::max)(bottom, UiWidgets::EndRegion());
+        };
+        column(0, (std::min)(2, grid.columns), ProfileDials);
+        if (pcBeside) column(2, 1, YourPc);
+        if (suggestionsBeside) column(3, 1, Suggestions);
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom + std::round(ImGui::GetFontSize() * 1.2f)));
+
+        UiWidgets::BeginGroups();
+        EngineOptionRings();
+        CoreOptionRings();
+        WindowsOptionRings();
+        CharacterOptionRings();
+        HudOptionRings();
+        SceneOptionRings();
+        MemoryOptionRings();
+        DisplayOptionRings();
+        FrameRateLimitRings();
+        if (!pcBeside) YourPc();
+        if (!suggestionsBeside) Suggestions();
+        UiWidgets::EndGroups();
     }
 
     enum View {
@@ -1959,9 +1944,9 @@ namespace {
         static float reveal = 1.0f;
 
         static constexpr const char* kViews[] = {"Panel", "Boost", "History"};
-        UiWidgets::ViewHeader("Performance", kViews, IM_ARRAYSIZE(kViews), &view);
+        UiWidgets::PageHeader("Performance", kViews, IM_ARRAYSIZE(kViews), &view);
 
-        // A new view fades in; the header picks where it scrolls to.
+        // A new view fades in.
         if (shownView != view) {
             shownView = view;
             reveal = 0.0f;
@@ -1989,7 +1974,7 @@ namespace PerformanceUi {
         ImGui::PushID("Performance");
         const bool closeMenu = RenderSection();
         ImGui::PopID();
-        return ProductExtension::Rendered | ProductExtension::WidePage | (closeMenu ? ProductExtension::CloseMenu : 0);
+        return ProductExtension::Rendered | (closeMenu ? ProductExtension::CloseMenu : 0);
     }
 
     void __cdecl RenderOverlay(ImGuiContext* context, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* userData, bool) {
