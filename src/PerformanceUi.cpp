@@ -14,9 +14,11 @@
 #include "Features/BackgroundUpdates.h"
 #include "Features/ControllerPolling.h"
 #include "Features/CoreClearing.h"
+#include "Features/CleanupWalk.h"
 #include "Features/CorePicker.h"
 #include "Features/CpuMonitor.h"
 #include "Features/D3D11StateCache.h"
+#include "Features/DecalWalk.h"
 #include "Features/DedicatedCore.h"
 #include "Features/DisplayRate.h"
 #include "Features/EffectsLimiter.h"
@@ -826,6 +828,32 @@ namespace {
         }
     }
 
+    void CleanupWalkStatus() {
+        switch (CleanupWalk::CurrentStatus()) {
+            case CleanupWalk::Status::Active:
+                AddChange(UiWidgets::Tone::Success, "Memory clean-ups share their work between idle processor cores");
+                break;
+            case CleanupWalk::Status::Unsupported:
+                AddChange(UiWidgets::Tone::Warning, "Shorter clean-up pauses are not supported by this game version");
+                break;
+            default:
+                break;
+        }
+    }
+
+    void DecalWalkStatus() {
+        switch (DecalWalk::CurrentStatus()) {
+            case DecalWalk::Status::Active:
+                AddChange(UiWidgets::Tone::Success, "Bullet marks and other decals are fitted to surfaces faster");
+                break;
+            case DecalWalk::Status::Unsupported:
+                AddChange(UiWidgets::Tone::Warning, "Faster decals are not supported by this game version");
+                break;
+            default:
+                break;
+        }
+    }
+
     void AllocatorStatus() {
         switch (GameAllocator::CurrentStatus()) {
             case GameAllocator::Status::Active:
@@ -1366,6 +1394,7 @@ namespace {
         g_changes.clear();
         if (boost.dedicatedCore) CoreStatuses();
         MemoryCleanupStatus();
+        CleanupWalkStatus();
         AllocatorStatus();
         TextureMemoryStatus();
         if (boost.gamePriority != PerformanceProduct::GamePriority::Default) AddChange(UiWidgets::Tone::Success, "The game goes first when programs compete for the CPU");
@@ -1388,6 +1417,7 @@ namespace {
         AmbientMapEffectsStatus();
         ClutterStatus();
         DepthPrePassStatus();
+        DecalWalkStatus();
         BackgroundUpdatesStatus();
         HelperJobsStatus();
         ScriptCallCacheStatus();
@@ -1540,6 +1570,7 @@ namespace {
         const char* prePassHelp = g_estimate.gpuBound ? HintNote(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", UiWidgets::Tone::Warning, "Best when CPU-bound (you look GPU-bound)") : HintFps(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", g_estimate.DepthPrePassShare());
         SwitchRow("Skip depth pre-pass", &boost.skipDepthPrePass, prePassHelp);
         SwitchRow("Slower map effects", &boost.ambientMapEffects, HintFps(help, "Slows decorative map particles to 15 Hz in matches while keeping champion abilities at full speed.", g_estimate.AmbientMapShare()));
+        SwitchRow("Faster decals", &boost.fasterDecals, HintNote(help, "Fits bullet marks and other decals to the surface they land on in less time. They look the same.", UiWidgets::Tone::Info, "Fewer hitches"));
         UiWidgets::EndSection();
     }
 
@@ -1563,6 +1594,7 @@ namespace {
         if (UiWidgets::SegmentedRow("memoryCleanup", "Clean-up", kCleanups, IM_ARRAYSIZE(kCleanups), &cleanup, HintNote(help, "Controls when unused memory is cleared so clean-up pauses stop hitting mid-fight.", UiWidgets::Tone::Info, "Fewer stutters"))) {
             boost.memoryCleanup = kCleanupChoices[cleanup];
         }
+        SwitchRow("Shorter clean-up pauses", &boost.fasterCleanup, HintNote(help, "The game stops for a moment at each memory clean-up to check what is still in use. This shares that check between idle processor cores.", UiWidgets::Tone::Info, "Fewer stutters"));
         SwitchRow("Faster memory requests", &boost.fastAllocator, HintFps(help, "Swaps the game and C runtime allocators for mimalloc (turn off if you hit crashes).", g_estimate.FastAllocatorShare()));
         SwitchRow("Keep textures loaded", &boost.keepTexturesLoaded, HintNote(help, "Holds textures at full detail instead of reloading them as you move (needs a 4 GB graphics card).", UiWidgets::Tone::Warning, "The game uses about twice the memory"));
         UiWidgets::EndSection();

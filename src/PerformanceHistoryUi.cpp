@@ -471,6 +471,8 @@ namespace {
             default:
                 break;
         }
+        if (b.fasterCleanup) parts.push_back("faster clean-up");
+        if (b.fasterDecals) parts.push_back("faster decals");
         if (b.fastAllocator) parts.push_back("faster memory requests");
         if (b.keepTexturesLoaded) parts.push_back("textures kept loaded");
         if (b.gamePriority != PerformanceProduct::GamePriority::Default) parts.push_back(b.gamePriority == PerformanceProduct::GamePriority::High ? "high priority" : "above normal priority");

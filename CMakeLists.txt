@@ -1,11 +1,13 @@
 set(WOLPER_PERFORMANCE_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/AnimationLimiter.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/BackgroundUpdates.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/CleanupWalk.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ControllerPolling.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/CoreClearing.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/CorePicker.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/CpuMonitor.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/D3D11StateCache.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/DecalWalk.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/DedicatedCore.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/DisplayRate.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/EffectsLimiter.cpp"

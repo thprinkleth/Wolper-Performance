@@ -122,6 +122,12 @@ namespace PerformanceProduct {
         // meshes are submitted once in the base pass instead of twice.
         bool skipDepthPrePass = false;
         MemoryCleanup memoryCleanup = MemoryCleanup::GameDefault;
+        // A clean-up finds the objects still in use with this module's walk
+        // in place of the engine's, on several threads.
+        bool fasterCleanup = false;
+        // Decals find the triangles they cover with this module's walk of
+        // the mesh in place of the engine's.
+        bool fasterDecals = false;
         // Serves the game's memory requests from mimalloc.
         bool fastAllocator = false;
         // No texture memory budget, and textures seen in the last five minutes

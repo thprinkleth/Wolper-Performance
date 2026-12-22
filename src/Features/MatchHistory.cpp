@@ -159,6 +159,8 @@ namespace MatchHistory {
                   {"reuseUnchangedHud", b.reuseUnchangedHud},
                   {"reuseHudPicture", b.reuseHudPicture},
                   {"memoryCleanup", static_cast<int>(b.memoryCleanup)},
+                  {"fasterCleanup", b.fasterCleanup},
+                  {"fasterDecals", b.fasterDecals},
                   {"fastAllocator", b.fastAllocator},
                   {"keepTexturesLoaded", b.keepTexturesLoaded},
                   {"gamePriority", static_cast<int>(b.gamePriority)},
@@ -248,6 +250,8 @@ namespace MatchHistory {
                     b.reuseUnchangedHud = Flag(*boost, "reuseUnchangedHud");
                     b.reuseHudPicture = Flag(*boost, "reuseHudPicture");
                     b.memoryCleanup = static_cast<PerformanceProduct::MemoryCleanup>(Integer(*boost, "memoryCleanup", 0, 3));
+                    b.fasterCleanup = Flag(*boost, "fasterCleanup");
+                    b.fasterDecals = Flag(*boost, "fasterDecals");
                     b.fastAllocator = Flag(*boost, "fastAllocator");
                     b.keepTexturesLoaded = Flag(*boost, "keepTexturesLoaded");
                     b.gamePriority = static_cast<PerformanceProduct::GamePriority>(Integer(*boost, "gamePriority", 0, 2));

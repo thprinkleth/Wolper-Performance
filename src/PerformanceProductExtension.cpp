@@ -5,8 +5,10 @@
 
 #include "Features/AnimationLimiter.h"
 #include "Features/BackgroundUpdates.h"
+#include "Features/CleanupWalk.h"
 #include "Features/ControllerPolling.h"
 #include "Features/D3D11StateCache.h"
+#include "Features/DecalWalk.h"
 #include "Features/DedicatedCore.h"
 #include "Features/DisplayRate.h"
 #include "Features/EffectsLimiter.h"
@@ -100,6 +102,8 @@ namespace {
             .threadLag = boost.threadLag,
         });
         GarbageCollection::Update(boost.memoryCleanup, update.matchStarted, update.foreground);
+        CleanupWalk::Update(boost.fasterCleanup);
+        DecalWalk::Update(boost.fasterDecals);
         GameAllocator::Update(boost.fastAllocator);
         EngineOptions::Update(boost.asyncTick, boost.fastEvents, boost.fastEventsAwakeMicroseconds, boost.renderHandOff);
         WindowsScheduling::Update(boost.gamePriority, boost.fullSpeedInBackground, boost.gameScheduling);

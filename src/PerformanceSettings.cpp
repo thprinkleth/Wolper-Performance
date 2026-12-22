@@ -124,6 +124,8 @@ namespace {
         // Smart replaced clean-up after the match.
         if (memoryCleanup == static_cast<int>(PerformanceProduct::MemoryCleanup::AfterMatch)) memoryCleanup = static_cast<int>(PerformanceProduct::MemoryCleanup::Smart);
         boost.memoryCleanup = static_cast<PerformanceProduct::MemoryCleanup>(std::clamp(memoryCleanup, 0, 3));
+        ReadValue(features, "performanceFasterCleanup", boost.fasterCleanup);
+        ReadValue(features, "performanceFasterDecals", boost.fasterDecals);
         int gamePriority = static_cast<int>(boost.gamePriority);
         ReadValue(features, "performanceGamePriority", gamePriority);
         boost.gamePriority = static_cast<PerformanceProduct::GamePriority>(std::clamp(gamePriority, 0, 2));
@@ -255,6 +257,8 @@ namespace {
         features["performanceAnimationRate"] = static_cast<int>(boost.animationRate);
         features["performanceLightingRate"] = static_cast<int>(boost.lightingRate);
         features["performanceMemoryCleanup"] = static_cast<int>(boost.memoryCleanup);
+        features["performanceFasterCleanup"] = boost.fasterCleanup;
+        features["performanceFasterDecals"] = boost.fasterDecals;
         features["performanceGamePriority"] = static_cast<int>(boost.gamePriority);
         features["performanceFullSpeedInBackground"] = boost.fullSpeedInBackground;
         features["performanceGameScheduling"] = boost.gameScheduling;
