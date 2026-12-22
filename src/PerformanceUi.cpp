@@ -1,12 +1,14 @@
 #include "PerformanceUi.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <iterator>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "ext/imgui/imgui.h"
@@ -46,45 +48,29 @@
 #include "Features/TypingPopups.h"
 #include "Features/UsageChecks.h"
 #include "Features/WindowsScheduling.h"
+#include "src/Overlay/OverlayBackdrop.h"
 #include "src/Overlay/OverlayMenuTheme.h"
 #include "src/Overlay/SetupSheet.h"
 #include "src/Overlay/UiColor.h"
+#include "src/Overlay/UiFeedback.h"
 #include "src/Overlay/UiWidgets.h"
 #include "src/PerformanceHistoryUi.h"
 #include "src/PerformanceState.h"
 #include "src/Runtime/ProductUiSupport.h"
 
 namespace {
-    using UiWidgets::SliderRow;
-    using UiWidgets::SwitchRow;
     namespace Palette = OverlayMenuTheme::Palette;
 
-    void PerformanceLayoutSelector() {
-        constexpr const char* layouts[] = {"One line", "Expanded"};
-        int layout = PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact ? 0 : 1;
-        if (UiWidgets::SegmentedRow("performanceLayout", "Layout", layouts, IM_ARRAYSIZE(layouts), &layout, "Expanded adds details and a graph.")) {
-            PerformanceProduct::state.layout = layout == 0 ? PerformanceProduct::Layout::Compact : PerformanceProduct::Layout::Expanded;
-        }
-    }
-
-    // Rows that only the expanded panel shows grey out on the one-line panel.
-    void ExpandedOnlySwitchRow(const char* label, bool* value, const char* help) {
-        const bool compact = PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact;
-        if (compact) ImGui::BeginDisabled();
-        SwitchRow(label, value, help);
-        if (compact) ImGui::EndDisabled();
-    }
+    // ---- The stats panel -------------------------------------------------
 
     struct PositionSpot {
         PerformanceProduct::Position position;
-        float x;
-        float y;
         const char* name;
     };
 
     constexpr PositionSpot kPositionSpots[] = {
-        {PerformanceProduct::Position::TopLeft, 0.0f, 0.0f, "Top left"},         {PerformanceProduct::Position::TopMiddle, 0.5f, 0.0f, "Top middle"},   {PerformanceProduct::Position::TopRight, 1.0f, 0.0f, "Top right"},         {PerformanceProduct::Position::LeftMiddle, 0.0f, 0.5f, "Left middle"},
-        {PerformanceProduct::Position::RightMiddle, 1.0f, 0.5f, "Right middle"}, {PerformanceProduct::Position::BottomLeft, 0.0f, 1.0f, "Bottom left"}, {PerformanceProduct::Position::BottomMiddle, 0.5f, 1.0f, "Bottom middle"}, {PerformanceProduct::Position::BottomRight, 1.0f, 1.0f, "Bottom right"},
+        {PerformanceProduct::Position::TopLeft, "Top left"},         {PerformanceProduct::Position::TopMiddle, "Top middle"},   {PerformanceProduct::Position::TopRight, "Top right"},         {PerformanceProduct::Position::LeftMiddle, "Left middle"},
+        {PerformanceProduct::Position::RightMiddle, "Right middle"}, {PerformanceProduct::Position::BottomLeft, "Bottom left"}, {PerformanceProduct::Position::BottomMiddle, "Bottom middle"}, {PerformanceProduct::Position::BottomRight, "Bottom right"},
     };
 
     const char* PositionName() {
@@ -94,129 +80,302 @@ namespace {
         return "Custom";
     }
 
-    // A small screen with the panel's eight preset spots: click one to move
-    // the panel there. The panel's current place is filled with the accent,
-    // including a spot it was dragged to. Returns true when the panel should
-    // be dragged, which needs the menu closed.
-    bool PositionPicker() {
-        auto& state = PerformanceProduct::state;
-        UiWidgets::BeginBlock();
-        UiWidgets::SubHeader("Position");
-        const float fontSize = ImGui::GetFontSize();
-        const ImVec2 screenSize(std::round(fontSize * 13.0f), std::round(fontSize * 13.0f * 9.0f / 16.0f));
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        ImDrawList* draw = ImGui::GetWindowDrawList();
-        const ImVec2 screenMaximum(origin.x + screenSize.x, origin.y + screenSize.y);
-        draw->AddRectFilled(origin, screenMaximum, ImGui::GetColorU32(Palette::Fill), OverlayMenuTheme::Metrics::ControlRounding + 1.0f);
+    // What the preview shows: the running match, or outside one the numbers of
+    // the last saved match.
+    PerformanceMonitor::Snapshot PreviewNumbers() {
+        PerformanceMonitor::Snapshot shown = PerformanceMonitor::GetSnapshot();
+        const std::vector<MatchHistory::Record>& matches = MatchHistory::Matches();
+        if (shown.matchActive || matches.empty()) return shown;
+        const MatchHistory::Record& last = matches.back();
+        shown.currentFps = last.averageFps;
+        shown.rollingTenSecondAverageFps = last.averageFps;
+        shown.frameTimeMs = last.averageFps > 0.0 ? 1000.0 / last.averageFps : 0.0;
+        shown.averageFps = last.averageFps;
+        shown.highestFps = last.highestFps;
+        shown.onePercentLow = last.onePercentLow;
+        shown.pointOnePercentLow = last.pointOnePercentLow;
+        shown.worstFrameMs = last.worstFrameMs;
+        shown.stabilityPercent = last.stabilityPercent;
+        shown.sampledFrames = last.frames;
+        shown.hitch33Count = last.hitch33Count;
+        shown.hitch50Count = last.hitch50Count;
+        shown.hitch100Count = last.hitch100Count;
+        shown.currentPingMs = static_cast<int>(std::lround(last.averagePingMs));
+        shown.averagePingMs = last.averagePingMs;
+        shown.pingJitterMs = last.pingJitterMs;
+        shown.p95PingMs = last.p95PingMs;
+        shown.matchSeconds = last.matchSeconds;
+        return shown;
+    }
 
-        constexpr float inset = 7.0f;
-        const ImVec2 panel(std::round(screenSize.x * 0.2f), std::round(screenSize.y * 0.16f));
-        const auto panelAt = [&](const float x, const float y) { return ImVec2(origin.x + inset + (screenSize.x - inset * 2.0f - panel.x) * x, origin.y + inset + (screenSize.y - inset * 2.0f - panel.y) * y); };
+    // Moves the panel with the pointer that holds its preview. Close to a
+    // preset spot it settles there.
+    void DragPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformancePanelRect& panel) {
+        auto& state = PerformanceProduct::state;
+        static ImVec2 grab;
+        const ImVec2 size(panel.maximum.x - panel.minimum.x, panel.maximum.y - panel.minimum.y);
+        const ImVec2 center((panel.minimum.x + panel.maximum.x) * 0.5f, (panel.minimum.y + panel.maximum.y) * 0.5f);
+        ImGui::SetCursorScreenPos(panel.minimum);
+        ImGui::InvisibleButton("##panel", ImVec2((std::max)(1.0f, size.x), (std::max)(1.0f, size.y)));
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        if (ImGui::IsItemActivated()) grab = ImVec2(mouse.x - center.x, mouse.y - center.y);
+        if (!ImGui::IsItemActive() || !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) return;
+
+        // Pushed past an edge, the panel waits there.
+        const ImVec2 half(size.x * 0.5f, size.y * 0.5f);
+        const ImVec2 target((std::max)(screenMinimum.x + half.x, (std::min)(mouse.x - grab.x, screenMaximum.x - half.x)), (std::max)(screenMinimum.y + half.y, (std::min)(mouse.y - grab.y, screenMaximum.y - half.y)));
+        const ImVec2 screen(screenMaximum.x - screenMinimum.x, screenMaximum.y - screenMinimum.y);
+        const float pull = ImGui::GetFontSize();
         for (const PositionSpot& spot : kPositionSpots) {
+            const ImVec2 anchor = PerformancePanelAnchor(spot.position);
+            const float x = screenMinimum.x + half.x + (screen.x - size.x) * anchor.x;
+            const float y = screenMinimum.y + half.y + (screen.y - size.y) * anchor.y;
+            if (std::fabs(target.x - x) > pull || std::fabs(target.y - y) > pull) continue;
+            state.position = spot.position;
+            return;
+        }
+        state.position = PerformanceProduct::Position::Custom;
+        state.customSpot = {std::clamp((target.x - screenMinimum.x) / screen.x, 0.0f, 1.0f), std::clamp((target.y - screenMinimum.y) / screen.y, 0.0f, 1.0f)};
+    }
+
+    // The player's screen with the panel on it, to drag, and the preset spots,
+    // to click.
+    void PanelPreview(const ImVec2& size) {
+        auto& state = PerformanceProduct::state;
+        constexpr float rounding = OverlayMenuTheme::Metrics::CardRounding;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 minimum(std::floor(origin.x), std::floor(origin.y));
+        const ImVec2 maximum(minimum.x + size.x, minimum.y + size.y);
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(minimum, maximum, ImGui::GetColorU32(Palette::BoxBg), rounding);
+        if (UiWidgets::ReadingForSearch()) {
+            ImGui::Dummy(size);
+            return;
+        }
+        OverlayBackdrop::DrawGame(draw, minimum, maximum, rounding, ImGui::GetStyle().Alpha);
+
+        if (state.enabled) {
+            const PerformancePanelRect panel = RenderPerformancePanelPreview(minimum, maximum, PreviewNumbers());
+            DragPreview(minimum, maximum, panel);
+        }
+        const float fontSize = ImGui::GetFontSize();
+        const float reach = std::round(fontSize * 0.8f);
+        const float inset = std::round(fontSize * 1.5f);
+        ImGui::BeginDisabled(!state.enabled);
+        for (const PositionSpot& spot : kPositionSpots) {
+            if (state.enabled && state.position == spot.position) continue;
+            const ImVec2 anchor = PerformancePanelAnchor(spot.position);
+            const ImVec2 center(std::floor(minimum.x + inset + (size.x - inset * 2.0f) * anchor.x), std::floor(minimum.y + inset + (size.y - inset * 2.0f) * anchor.y));
+            ImGui::SetCursorScreenPos(ImVec2(center.x - reach, center.y - reach));
             ImGui::PushID(spot.name);
-            const ImVec2 minimum = panelAt(spot.x, spot.y);
-            ImGui::SetCursorScreenPos(minimum);
-            if (ImGui::InvisibleButton("##spot", panel)) state.position = spot.position;
+            if (ImGui::InvisibleButton("##spot", ImVec2(reach * 2.0f, reach * 2.0f))) {
+                state.position = spot.position;
+                UiFeedback::Play(UiFeedback::Sound::Click);
+            }
             const bool hovered = ImGui::IsItemHovered();
             if (hovered) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 UiWidgets::Tooltip(spot.name);
             }
-            const bool selected = state.position == spot.position;
-            const ImU32 fill = selected ? ImGui::GetColorU32(ImGuiCol_SliderGrab) : ImGui::GetColorU32(hovered ? Palette::BorderStrong : Palette::Raised, hovered ? 1.0f : 0.55f);
-            draw->AddRectFilled(minimum, ImVec2(minimum.x + panel.x, minimum.y + panel.y), fill, 3.0f);
+            // A dark edge keeps the dot visible on any picture.
+            const float radius = hovered ? fontSize * 0.4f : fontSize * 0.3f;
+            draw->AddCircleFilled(center, radius + 3.0f, ImGui::GetColorU32(IM_COL32(14, 14, 16, 130)), 24);
+            draw->AddCircleFilled(center, radius, ImGui::GetColorU32(IM_COL32(255, 255, 255, hovered ? 255 : 210)), 24);
             ImGui::PopID();
         }
-        if (state.position == PerformanceProduct::Position::Custom) {
-            const ImVec2 minimum = panelAt(state.customSpot.x, state.customSpot.y);
-            draw->AddRectFilled(minimum, ImVec2(minimum.x + panel.x, minimum.y + panel.y), ImGui::GetColorU32(ImGuiCol_SliderGrab), 3.0f);
-        }
-
-        // Beside the screen: where the panel is now, and the way to put it
-        // anywhere else.
-        const float textX = screenMaximum.x + std::round(fontSize * 1.2f);
-        ImGui::SetCursorScreenPos(ImVec2(textX, origin.y + 2.0f));
-        ImGui::PushFont(OverlayMenuTheme::StrongFont(), 0.0f);
-        ImGui::TextUnformatted(PositionName());
-        ImGui::PopFont();
-        ImGui::SetCursorScreenPos(ImVec2(textX, ImGui::GetCursorScreenPos().y + 2.0f));
-        const bool move = UiWidgets::Button("Drag on screen");
-        ImGui::SetCursorScreenPos(ImVec2(origin.x, (std::max)(screenMaximum.y, ImGui::GetCursorScreenPos().y)));
-        ImGui::Dummy(ImVec2(screenSize.x, 0.0f));
-        UiWidgets::EndBlock();
-        if (move) BeginPerformancePanelMove();
-        return move;
+        ImGui::EndDisabled();
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::Dummy(size);
     }
 
-    // Returns true when the menu should close for a panel move.
-    bool RenderPanelView() {
+    void DrawEyeIcon(ImDrawList* draw, const ImVec2 center, const float size, const ImU32 color, int) {
+        const ImVec2 left(center.x - size * 1.4f, center.y);
+        const ImVec2 right(center.x + size * 1.4f, center.y);
+        const float thickness = size * 0.17f;
+        draw->AddBezierQuadratic(left, ImVec2(center.x, center.y - size * 1.7f), right, color, thickness, 24);
+        draw->AddBezierQuadratic(left, ImVec2(center.x, center.y + size * 1.7f), right, color, thickness, 24);
+        draw->AddCircle(center, size * 0.42f, color, 24, thickness);
+    }
+
+    // The two layouts: one line, or a card with lines on it.
+    void DrawLayoutIcon(ImDrawList* draw, const ImVec2 center, const float size, const ImU32 color, const int layout) {
+        const float thickness = size * 0.17f;
+        const ImVec2 half = layout == 0 ? ImVec2(size * 1.35f, size * 0.45f) : ImVec2(size * 1.05f, size * 1.05f);
+        draw->AddRect(ImVec2(center.x - half.x, center.y - half.y), ImVec2(center.x + half.x, center.y + half.y), color, size * 0.25f, 0, thickness);
+        const int lines = layout == 0 ? 1 : 3;
+        for (int line = 0; line < lines; ++line) {
+            const float y = center.y + (static_cast<float>(line) - static_cast<float>(lines - 1) * 0.5f) * size * 0.55f;
+            draw->AddLine(ImVec2(center.x - half.x * 0.58f, y), ImVec2(center.x + half.x * (line == lines - 1 && lines > 1 ? 0.1f : 0.58f), y), color, thickness);
+        }
+    }
+
+    // An arrow running back round to where it started.
+    void DrawResetIcon(ImDrawList* draw, const ImVec2 center, const float size, const ImU32 color, int) {
+        constexpr float kStart = 3.9f;
+        const float radius = size * 0.95f;
+        draw->PathArcTo(center, radius, kStart, kStart + 5.2f, 32);
+        draw->PathStroke(color, ImDrawFlags_None, size * 0.17f);
+        const ImVec2 tip(center.x + std::cos(kStart) * radius, center.y + std::sin(kStart) * radius);
+        const float head = size * 0.62f;
+        draw->AddTriangleFilled(ImVec2(tip.x - head * 0.35f, tip.y + head * 0.75f), ImVec2(tip.x - head * 0.45f, tip.y - head * 0.55f), ImVec2(tip.x + head * 0.8f, tip.y + head * 0.45f), color);
+    }
+
+    void WritePercent(const float share, char* buffer, const std::size_t size) {
+        std::snprintf(buffer, size, "%.0f%%", share * 100.0f);
+    }
+
+    void WriteWhole(const float value, char* buffer, const std::size_t size) {
+        std::snprintf(buffer, size, "%.0f", value);
+    }
+
+    // The interval a refresh amount rounds to.
+    int RefreshInterval(const float milliseconds) {
+        return static_cast<int>(std::round(milliseconds / 10.0f)) * 10;
+    }
+
+    void WriteInterval(const float milliseconds, char* buffer, const std::size_t size) {
+        std::snprintf(buffer, size, "%d ms", RefreshInterval(milliseconds));
+    }
+
+    // The panel's own settings as dials, `perRow` side by side.
+    void PanelDials(const int perRow, const float gap) {
         auto& state = PerformanceProduct::state;
-        bool closeMenu = false;
-        UiWidgets::BeginColumns("panelColumns", 2, ImGui::GetFontSize() * 24.0f);
+        int index = 0;
+        const float left = ImGui::GetCursorPosX();
+        // Each child of a row starts at the row's left edge.
+        const auto next = [&] {
+            if (index % perRow != 0) {
+                ImGui::SameLine(0.0f, gap);
+            } else if (index > 0) {
+                ImGui::SetCursorPos(ImVec2(left, ImGui::GetCursorPosY() + gap));
+            }
+            ++index;
+        };
 
-        UiWidgets::BeginSection("In game");
-        SwitchRow("Show stats in game", &state.enabled);
-        const bool inMatch = PerformanceMonitor::GetSnapshot().matchActive;
-        if (!state.enabled) ImGui::BeginDisabled();
-        if (UiWidgets::ButtonRow("Stats of this match", "Reset Stats", "Resets the averages, lows, and peaks.", inMatch)) {
-            PerformanceMonitor::RestartMatchStatistics();
-        }
-        if (!state.enabled) ImGui::EndDisabled();
-        UiWidgets::EndSection();
-
-        if (!state.enabled) ImGui::BeginDisabled();
-        UiWidgets::BeginSection("Panel");
-        PerformanceLayoutSelector();
-        closeMenu = PositionPicker();
-        SliderRow("performanceOpacity", "Background opacity", &state.opacity, 0.35f, 1.0f, "%.2f");
+        next();
+        UiWidgets::DialSwitch("Show in game", DrawEyeIcon, 0, &state.enabled);
+        ImGui::BeginDisabled(!state.enabled);
+        static constexpr UiWidgets::Segment kLayouts[] = {{"One line"}, {"Expanded", nullptr, true, "Adds details and a graph."}};
+        int layout = state.layout == PerformanceProduct::Layout::Compact ? 0 : 1;
+        next();
+        if (UiWidgets::DialChoice("performanceLayout", "Layout", DrawLayoutIcon, kLayouts, IM_ARRAYSIZE(kLayouts), &layout)) state.layout = layout == 0 ? PerformanceProduct::Layout::Compact : PerformanceProduct::Layout::Expanded;
+        next();
+        UiWidgets::DialAmount("performanceOpacity", "Background", &state.opacity, 0.35f, 1.0f, WritePercent, "How solid the panel's background is.");
         float targetFps = static_cast<float>(state.targetFps);
-        if (SliderRow("performanceTargetFps", "Target FPS", &targetFps, 30.0f, 360.0f, "%.0f FPS", "Used for stability calculation.")) {
-            state.targetFps = static_cast<int>(std::round(targetFps));
-        }
-        float updateInterval = static_cast<float>(state.updateIntervalMs);
-        if (SliderRow("performanceUpdateInterval", "Refresh every", &updateInterval, 50.0f, 1000.0f, "%.0f ms")) {
-            state.updateIntervalMs = static_cast<int>(std::round(updateInterval / 10.0f)) * 10;
-        }
-        UiWidgets::EndSection();
-        if (!state.enabled) ImGui::EndDisabled();
+        next();
+        if (UiWidgets::DialAmount("performanceTargetFps", "Target FPS", &targetFps, 30.0f, 360.0f, WriteWhole, "Used for stability calculation.")) state.targetFps = static_cast<int>(std::round(targetFps));
+        // The dial keeps the pointer's own amount while it turns, and the
+        // setting the step it rounds to.
+        static float interval = 0.0f;
+        if (RefreshInterval(interval) != state.updateIntervalMs) interval = static_cast<float>(state.updateIntervalMs);
+        next();
+        if (UiWidgets::DialAmount("performanceUpdateInterval", "Refresh every", &interval, 50.0f, 1000.0f, WriteInterval)) state.updateIntervalMs = RefreshInterval(interval);
+        next();
+        if (UiWidgets::DialButton("Reset stats", DrawResetIcon, 0, "Resets the averages, lows, and peaks of this match.", PerformanceMonitor::GetSnapshot().matchActive)) PerformanceMonitor::RestartMatchStatistics();
+        ImGui::EndDisabled();
+    }
 
+    // A readout that only the expanded panel shows greys out on the one-line
+    // panel.
+    void ExpandedReadout(const char* label, bool* value, const char* help) {
+        ImGui::BeginDisabled(PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact);
+        UiWidgets::RingSwitch(label, value, help);
+        ImGui::EndDisabled();
+    }
+
+    void PanelReadouts() {
+        auto& state = PerformanceProduct::state;
+        UiWidgets::BeginColumns("readouts", 4, ImGui::GetFontSize() * 11.0f);
         // Each column is its own child window, so the disabled scope cannot
         // span the column break.
+        const auto column = [&](void (*draw)(PerformanceProduct::State&)) {
+            ImGui::BeginDisabled(!state.enabled);
+            draw(state);
+            ImGui::EndDisabled();
+        };
+        column([](PerformanceProduct::State& state) {
+            UiWidgets::BeginRings("Frame rate");
+            UiWidgets::RingSwitch("FPS", &state.showFps);
+            UiWidgets::RingSwitch("10-second average", &state.showRollingTenSecondAverageFps);
+            UiWidgets::RingSwitch("Match average", &state.showAverageFps);
+            UiWidgets::RingSwitch("Highest FPS", &state.showHighestFps);
+            UiWidgets::RingSwitch("1% low", &state.showOnePercentLow);
+            UiWidgets::RingSwitch("0.1% low", &state.showPointOnePercentLow);
+            UiWidgets::EndRings();
+        });
         UiWidgets::NextColumn();
-        if (!state.enabled) ImGui::BeginDisabled();
-        UiWidgets::BeginSection("Frames");
-        SwitchRow("FPS", &state.showFps);
-        SwitchRow("10-second average", &state.showRollingTenSecondAverageFps);
-        SwitchRow("Frame time", &state.showFrameTime);
-        SwitchRow("GPU time", &state.showGpuTime, "Time the graphics card spends drawing each frame. DirectX 11 only.");
-        SwitchRow("Game thread time", &state.showGameTime, "Time the game spends updating each frame on the CPU.");
-        SwitchRow("Match average", &state.showAverageFps);
-        SwitchRow("Highest FPS", &state.showHighestFps);
-        SwitchRow("1% low", &state.showOnePercentLow);
-        SwitchRow("0.1% low", &state.showPointOnePercentLow);
-        SwitchRow("Worst frame", &state.showWorstFrame);
-        SwitchRow("Hitches", &state.showHitches, "Frames slower than 33 ms.");
-        SwitchRow("Stability", &state.showStability, "Share of frames at the target or above.");
-        ExpandedOnlySwitchRow("Graph", &state.showGraph, "Graph of the last 12 seconds.");
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("Match");
-        SwitchRow("Ping", &state.showPing);
-        ExpandedOnlySwitchRow("Ping details", &state.showPingStats, "Average, jitter, and worst.");
-        SwitchRow("Match time", &state.showMatchTime);
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("System");
-        SwitchRow("CPU usage", &state.showCpu);
-        SwitchRow("Memory", &state.showMemory);
-        SwitchRow("Video memory", &state.showVram);
-        ExpandedOnlySwitchRow("Graphics card", &state.showGpu, nullptr);
-        ExpandedOnlySwitchRow("Display", &state.showDisplay, "Resolution and refresh rate.");
-        UiWidgets::EndSection();
-        if (!state.enabled) ImGui::EndDisabled();
-
+        column([](PerformanceProduct::State& state) {
+            UiWidgets::BeginRings("Frame times");
+            UiWidgets::RingSwitch("Frame time", &state.showFrameTime);
+            UiWidgets::RingSwitch("GPU time", &state.showGpuTime, "Time the graphics card spends drawing each frame. DirectX 11 only.");
+            UiWidgets::RingSwitch("Game thread time", &state.showGameTime, "Time the game spends updating each frame on the CPU.");
+            UiWidgets::RingSwitch("Worst frame", &state.showWorstFrame);
+            UiWidgets::RingSwitch("Hitches", &state.showHitches, "Frames slower than 33 ms.");
+            UiWidgets::RingSwitch("Stability", &state.showStability, "Share of frames at the target or above.");
+            ExpandedReadout("Graph", &state.showGraph, "Graph of the last 12 seconds.");
+            UiWidgets::EndRings();
+        });
+        UiWidgets::NextColumn();
+        column([](PerformanceProduct::State& state) {
+            UiWidgets::BeginRings("Match");
+            UiWidgets::RingSwitch("Ping", &state.showPing);
+            ExpandedReadout("Ping details", &state.showPingStats, "Average, jitter, and worst.");
+            UiWidgets::RingSwitch("Match time", &state.showMatchTime);
+            UiWidgets::EndRings();
+        });
+        UiWidgets::NextColumn();
+        column([](PerformanceProduct::State& state) {
+            UiWidgets::BeginRings("System");
+            UiWidgets::RingSwitch("CPU usage", &state.showCpu);
+            UiWidgets::RingSwitch("Memory", &state.showMemory);
+            UiWidgets::RingSwitch("Video memory", &state.showVram);
+            ExpandedReadout("Graphics card", &state.showGpu, nullptr);
+            ExpandedReadout("Display", &state.showDisplay, "Resolution and refresh rate.");
+            UiWidgets::EndRings();
+        });
         UiWidgets::EndColumns();
-        return closeMenu;
+    }
+
+    // The panel on the player's screen with its settings beside it, and under
+    // them what it shows. Returns true when the menu should close for a panel
+    // move.
+    bool RenderPanelView() {
+        const float fontSize = ImGui::GetFontSize();
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const ImVec2 dial = UiWidgets::DialSize();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float gap = std::round(fontSize * 2.4f);
+        const float dialGap = std::round(fontSize * 1.1f);
+        const float shape = std::clamp(display.x / (std::max)(display.y, 1.0f), 1.2f, 2.4f);
+        // The preview is as large as the page's height allows beside at least
+        // two dials.
+        const float narrowDials = dial.x * 2.0f + dialGap;
+        const float previewWidth = std::floor((std::min)(width - gap - narrowDials, fontSize * 23.5f * shape));
+        const ImVec2 preview(previewWidth, std::floor(previewWidth / shape));
+        const float beside = width - previewWidth - gap;
+        const int perRow = beside >= dial.x * 3.0f + dialGap * 2.0f ? 3 : 2;
+        const int rows = 6 / perRow;
+        const ImVec2 dials(dial.x * static_cast<float>(perRow) + dialGap * static_cast<float>(perRow - 1), (dial.y + dialGap) * static_cast<float>(rows) - dialGap + ImGui::GetStyle().ItemSpacing.y * static_cast<float>(rows - 1));
+
+        const ImVec2 origin = ImGui::GetCursorPos();
+        PanelPreview(preview);
+        const ImVec2 line = ImGui::GetCursorScreenPos();
+        ImFont* strong = OverlayMenuTheme::StrongFont();
+        ImGui::SetCursorScreenPos(ImVec2(line.x + strong->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, PositionName()).x + std::round(fontSize * 0.8f), line.y));
+        ImGui::BeginDisabled(!PerformanceProduct::state.enabled);
+        const bool move = UiWidgets::SmallButton("Drag on the whole screen");
+        const float nameY = std::floor(line.y + (ImGui::GetItemRectSize().y - fontSize) * 0.5f) - 1.0f;
+        ImGui::GetWindowDrawList()->AddText(strong, fontSize, ImVec2(line.x, nameY), ImGui::GetColorU32(Palette::Text), PositionName());
+        ImGui::EndDisabled();
+        const float below = ImGui::GetCursorPosY();
+
+        ImGui::SetCursorPos(ImVec2(origin.x + preview.x + gap + std::floor((beside - dials.x) * 0.5f), origin.y + std::floor((std::max)(0.0f, (preview.y - dials.y) * 0.5f))));
+        PanelDials(perRow, dialGap);
+        ImGui::SetCursorPos(ImVec2(origin.x, (std::max)(below, ImGui::GetCursorPosY()) + std::round(fontSize * 0.5f)));
+        PanelReadouts();
+        if (move) BeginPerformancePanelMove();
+        return move;
     }
 
     // Every rate option offers the same steps: every frame, or the monitor's
@@ -237,6 +396,7 @@ namespace {
     // while the Boost tab is open.
     struct HardwareProfile {
         int physicalCores = 6;
+        int logicalCores = 12;
         int extraCacheCores = 0;
         bool hybridCpu = false;
     };
@@ -260,7 +420,10 @@ namespace {
                     hybrid = true;
                 }
             }
-            if (cores > 0) result.physicalCores = cores;
+            if (cores > 0) {
+                result.physicalCores = cores;
+                result.logicalCores = static_cast<int>(sets.size());
+            }
             result.extraCacheCores = CpuMonitor::ExtraCacheCores();
             result.hybridCpu = hybrid;
             return result;
@@ -498,14 +661,68 @@ namespace {
         return UiWidgets::FormatTooltipNote(buffer, sizeof(buffer), text, UiWidgets::Tone::Success, note);
     }
 
-    // "Est. +12% FPS" for a profile's whole set of options, or empty.
-    void ProfileEstimate(char (&buffer)[32], const PerformanceProduct::BoostSettings& boost) {
-        buffer[0] = '\0';
-        const int percent = g_estimate.EstimatedPercent(g_estimate.CombinedShare(boost));
-        if (percent > 0) std::snprintf(buffer, sizeof(buffer), "Est. +%d%% FPS", percent);
+    // What a set of options is estimated to add, as a dial shows it: the
+    // number, and how far the arc around it goes. Maximum's nearly fills it.
+    struct ProfileEstimate {
+        char text[24] = "";
+        float amount = 0.0f;
+        int percent = 0;
+    };
+
+    ProfileEstimate EstimateProfile(const PerformanceProduct::BoostSettings& boost) {
+        constexpr float kMaximumAmount = 0.9f;
+        const int most = g_estimate.EstimatedPercent(g_estimate.CombinedShare(PerformanceProduct::BoostPreset(PerformanceProduct::BoostProfile::Maximum)));
+        ProfileEstimate estimate;
+        estimate.percent = g_estimate.EstimatedPercent(g_estimate.CombinedShare(boost));
+        estimate.amount = most > 0 ? kMaximumAmount * static_cast<float>(estimate.percent) / static_cast<float>(most) : 0.0f;
+        std::snprintf(estimate.text, sizeof(estimate.text), estimate.percent > 0 ? "+%d%%\nFPS" : "%d%%\nFPS", estimate.percent);
+        return estimate;
     }
 
-    bool RateRow(const char* strId, const char* label, PerformanceProduct::UpdateRate* rate, const char* help, const float fullShare) {
+    // What the option being drawn is doing in the running game, until the next
+    // one asks for its own.
+    struct LiveStatus {
+        char text[112] = "";
+        char detail[112] = "";
+        UiWidgets::RingStatus ring;
+    };
+    LiveStatus g_status;
+
+    void SetStatus(const UiWidgets::Tone tone, const char* text, const char* detail = nullptr, const bool pulse = false) {
+        std::snprintf(g_status.text, sizeof(g_status.text), "%s", text);
+        std::snprintf(g_status.detail, sizeof(g_status.detail), "%s", detail ? detail : "");
+        g_status.ring = {tone, g_status.text, g_status.detail, pulse};
+    }
+
+    using StatusFn = void (*)();
+
+    // Null for an option that is off or has nothing to say.
+    const UiWidgets::RingStatus* StatusOf(const bool on, const StatusFn status) {
+        g_status.ring = {};
+        if (on && status) status();
+        return g_status.ring.text ? &g_status.ring : nullptr;
+    }
+
+    // Changing any option leaves its profile for Custom, which starts from
+    // what the profile had.
+    void UseCustomProfile() {
+        PerformanceProduct::state.boostProfile = PerformanceProduct::BoostProfile::Custom;
+    }
+
+    void Option(const char* label, bool* value, const char* help = nullptr, const StatusFn status = nullptr) {
+        if (UiWidgets::RingSwitch(label, value, help, StatusOf(*value, status))) UseCustomProfile();
+    }
+
+    // One of a few values of an option; `none` of them is the game's own.
+    template<typename Value>
+    void ChoiceOption(const char* strId, const char* label, Value* value, const Value none, const UiWidgets::Segment* choices, const int count, const char* help = nullptr, const StatusFn status = nullptr) {
+        int selected = static_cast<int>(*value);
+        if (!UiWidgets::RingChoice(strId, label, choices, count, &selected, help, StatusOf(*value != none, status))) return;
+        *value = static_cast<Value>(selected);
+        UseCustomProfile();
+    }
+
+    void RateOption(const char* strId, const char* label, PerformanceProduct::UpdateRate* rate, const char* help, const float fullShare, const StatusFn status) {
         char monitorText[80];
         char halfText[80];
         char quarterText[80];
@@ -515,39 +732,18 @@ namespace {
         char monitor[192];
         char half[192];
         char quarter[192];
-        const UiWidgets::Segment segments[] = {
+        const UiWidgets::Segment choices[] = {
             {"Instant", nullptr, true, "Updates every frame."},
             {"Monitor", nullptr, true, ShortFpsNote(monitor, monitorText, g_estimate.RateShare(PerformanceProduct::UpdateRate::Monitor, fullShare))},
             {"Half", nullptr, true, ShortFpsNote(half, halfText, g_estimate.RateShare(PerformanceProduct::UpdateRate::Half, fullShare))},
             {"Quarter", nullptr, true, ShortFpsNote(quarter, quarterText, g_estimate.RateShare(PerformanceProduct::UpdateRate::Quarter, fullShare))},
         };
-        const PerformanceProduct::UpdateRate previewRate = *rate == PerformanceProduct::UpdateRate::EveryFrame ? PerformanceProduct::UpdateRate::Half : *rate;
-        char rowHelp[256];
-        int selected = static_cast<int>(*rate);
-        if (!UiWidgets::SegmentedRow(strId, label, segments, IM_ARRAYSIZE(segments), &selected, HintFps(rowHelp, help, g_estimate.RateShare(previewRate, fullShare)))) return false;
-        *rate = static_cast<PerformanceProduct::UpdateRate>(selected);
-        return true;
+        const PerformanceProduct::UpdateRate estimated = *rate == PerformanceProduct::UpdateRate::EveryFrame ? PerformanceProduct::UpdateRate::Half : *rate;
+        char hint[256];
+        ChoiceOption(strId, label, rate, PerformanceProduct::UpdateRate::EveryFrame, choices, IM_ARRAYSIZE(choices), HintFps(hint, help, g_estimate.RateShare(estimated, fullShare)), status);
     }
 
-    // What a profile changes is gathered before it is drawn, so a list with
-    // nothing in it is left out.
-    struct ChangeLine {
-        UiWidgets::Tone tone;
-        char text[112];
-        char detail[112];
-        bool pulse;
-    };
-    std::vector<ChangeLine> g_changes;
-
-    void AddChange(const UiWidgets::Tone tone, const char* text, const char* detail = nullptr, const bool pulse = false) {
-        ChangeLine& line = g_changes.emplace_back();
-        line.tone = tone;
-        std::snprintf(line.text, sizeof(line.text), "%s", text);
-        std::snprintf(line.detail, sizeof(line.detail), "%s", detail ? detail : "");
-        line.pulse = pulse;
-    }
-
-    // Each feature's live status, listed under a profile as what it changes.
+    // The live status of each feature, for its option's ring.
     void DedicatedCoreStatus() {
         const auto& boost = PerformanceProduct::state.boost;
         const int picked = boost.dedicatedCpu;
@@ -556,16 +752,16 @@ namespace {
             case DedicatedCore::Status::Off:
             case DedicatedCore::Status::Choosing:
                 if (picked >= 0) std::snprintf(text, sizeof(text), "Moving the game to CPU %d", picked);
-                AddChange(UiWidgets::Tone::Neutral, picked >= 0 ? text : "Finding the quietest core", nullptr, true);
+                SetStatus(UiWidgets::Tone::Neutral, picked >= 0 ? text : "Finding the quietest core", nullptr, true);
                 break;
             case DedicatedCore::Status::Active:
                 std::snprintf(text, sizeof(text), "The game runs on CPU %d", DedicatedCore::ReservedCpu());
-                AddChange(UiWidgets::Tone::Success, text, picked >= 0 ? "You picked this CPU." : nullptr);
+                SetStatus(UiWidgets::Tone::Success, text, picked >= 0 ? "You picked this CPU." : nullptr);
                 break;
             case DedicatedCore::Status::Failed: {
                 const bool outsideCache = picked >= 0 && boost.cacheCores && CpuMonitor::ExtraCacheCores() > 0 && !CpuMonitor::HasExtraCache(picked);
                 if (picked >= 0) std::snprintf(text, sizeof(text), outsideCache ? "CPU %d has no extra cache. Pick one tagged Extra cache." : "CPU %d is not available on this PC.", picked);
-                AddChange(UiWidgets::Tone::Warning, "No core reserved", picked >= 0 ? text : "This PC has no spare core, or Windows refused the change.");
+                SetStatus(UiWidgets::Tone::Warning, "No core reserved", picked >= 0 ? text : "This PC has no spare core, or Windows refused the change.");
                 break;
             }
         }
@@ -575,12 +771,12 @@ namespace {
         const int cores = CpuMonitor::ExtraCacheCores();
         if (DedicatedCore::CurrentStatus() != DedicatedCore::Status::Active || cores == 0) return;
         if (!DedicatedCore::OnCacheCores()) {
-            AddChange(UiWidgets::Tone::Warning, "The game cannot reach the cores with extra cache", "Another program limits which CPUs the game may use.");
+            SetStatus(UiWidgets::Tone::Warning, "The game cannot reach the cores with extra cache", "Another program limits which CPUs the game may use.");
             return;
         }
         char text[64];
         std::snprintf(text, sizeof(text), "The game stays on the %d cores with extra cache", cores);
-        AddChange(UiWidgets::Tone::Success, text);
+        SetStatus(UiWidgets::Tone::Success, text);
     }
 
     void RenderCoreStatus() {
@@ -589,14 +785,14 @@ namespace {
             case DedicatedCore::Status::Off:
                 break;
             case DedicatedCore::Status::Choosing:
-                AddChange(UiWidgets::Tone::Neutral, "Moving graphics to a core of their own", nullptr, true);
+                SetStatus(UiWidgets::Tone::Neutral, "Moving graphics to a core of their own", nullptr, true);
                 break;
             case DedicatedCore::Status::Active:
                 std::snprintf(text, sizeof(text), "Graphics run on CPU %d", DedicatedCore::RenderCpu());
-                AddChange(UiWidgets::Tone::Success, text);
+                SetStatus(UiWidgets::Tone::Success, text);
                 break;
             case DedicatedCore::Status::Failed:
-                AddChange(UiWidgets::Tone::Warning, "No second core reserved", PerformanceProduct::state.boost.dedicatedRenderCpu >= 0 ? "Pick a CPU on a different core than the game." : "This PC has no spare core, or Windows refused the change.");
+                SetStatus(UiWidgets::Tone::Warning, "No second core reserved", PerformanceProduct::state.boost.dedicatedRenderCpu >= 0 ? "Pick a CPU on a different core than the game." : "This PC has no spare core, or Windows refused the change.");
                 break;
         }
     }
@@ -604,25 +800,17 @@ namespace {
     void OtherProgramsStatus() {
         if (DedicatedCore::CurrentStatus() != DedicatedCore::Status::Active) return;
         if (!CoreClearing::Supported()) {
-            AddChange(UiWidgets::Tone::Warning, "Moving other programs is not supported on this system");
+            SetStatus(UiWidgets::Tone::Warning, "Moving other programs is not supported on this system");
             return;
         }
         const int moved = CoreClearing::MovedPrograms();
         if (moved < 0) {
-            AddChange(UiWidgets::Tone::Neutral, "Moving other programs", nullptr, true);
+            SetStatus(UiWidgets::Tone::Neutral, "Moving other programs", nullptr, true);
             return;
         }
         char text[48];
         std::snprintf(text, sizeof(text), DedicatedCore::OnCacheCores() ? "%d programs moved to the other cores" : "%d programs moved away", moved);
-        AddChange(UiWidgets::Tone::Success, text);
-    }
-
-    void CoreStatuses() {
-        const auto& boost = PerformanceProduct::state.boost;
-        DedicatedCoreStatus();
-        if (boost.dedicatedRenderCore) RenderCoreStatus();
-        if (boost.cacheCores) CacheCoresStatus();
-        if (boost.clearReservedCores) OtherProgramsStatus();
+        SetStatus(UiWidgets::Tone::Success, text);
     }
 
     void HudRefreshStatus() {
@@ -631,13 +819,13 @@ namespace {
         char detail[32];
         switch (HudRefreshLimiter::CurrentStatus()) {
             case HudRefreshLimiter::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "HUD updates less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "HUD updates less often", "Starts in a match.");
                 break;
             case HudRefreshLimiter::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "HUD updates less often", RateDetail(refresh, detail, sizeof(detail)));
+                SetStatus(UiWidgets::Tone::Success, "HUD updates less often", RateDetail(refresh, detail, sizeof(detail)));
                 break;
             case HudRefreshLimiter::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "HUD refresh rate is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "HUD refresh rate is not supported by this game version");
                 break;
             default:
                 break;
@@ -647,10 +835,10 @@ namespace {
     void HudCaptureStatus() {
         switch (HudCapture::CurrentStatus()) {
             case HudCapture::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The HUD is redrawn only when it changes");
+                SetStatus(UiWidgets::Tone::Success, "The HUD is redrawn only when it changes");
                 break;
             case HudCapture::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Skipping unchanged HUD frames is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Skipping unchanged HUD frames is not supported by this game version");
                 break;
             default:
                 break;
@@ -662,14 +850,14 @@ namespace {
         char detail[32];
         switch (HudCapture::SnapshotRateStatus()) {
             case HudCapture::Status::Off:
-                AddChange(UiWidgets::Tone::Neutral, "The HUD is redrawn once per screen refresh", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "The HUD is redrawn once per screen refresh", "Starts in a match.");
                 break;
             case HudCapture::Status::Active:
                 std::snprintf(detail, sizeof(detail), "%u times a second.", DisplayRate::Hertz());
-                AddChange(UiWidgets::Tone::Success, "The HUD is redrawn once per screen refresh", detail);
+                SetStatus(UiWidgets::Tone::Success, "The HUD is redrawn once per screen refresh", detail);
                 break;
             case HudCapture::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Redrawing the HUD once per screen refresh is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Redrawing the HUD once per screen refresh is not supported by this game version");
                 break;
         }
     }
@@ -678,14 +866,14 @@ namespace {
         char detail[48];
         switch (HudCache::CurrentStatus()) {
             case HudCache::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "The HUD picture is reused", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "The HUD picture is reused", "Starts in a match.");
                 break;
             case HudCache::Status::Active:
                 std::snprintf(detail, sizeof(detail), "On %d%% of frames.", HudCache::ReusedPercent());
-                AddChange(UiWidgets::Tone::Success, "The HUD picture is reused", detail);
+                SetStatus(UiWidgets::Tone::Success, "The HUD picture is reused", detail);
                 break;
             case HudCache::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Reusing the HUD picture is not supported with this game version or other mods");
+                SetStatus(UiWidgets::Tone::Warning, "Reusing the HUD picture is not supported with this game version or other mods");
                 break;
             default:
                 break;
@@ -698,13 +886,13 @@ namespace {
         char detail[32];
         switch (AnimationLimiter::CurrentStatus()) {
             case AnimationLimiter::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "Other characters animate less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "Other characters animate less often", "Starts in a match.");
                 break;
             case AnimationLimiter::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Other characters animate less often", RateDetail(rate, detail, sizeof(detail)));
+                SetStatus(UiWidgets::Tone::Success, "Other characters animate less often", RateDetail(rate, detail, sizeof(detail)));
                 break;
             case AnimationLimiter::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Animation rate is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Animation rate is not supported by this game version");
                 break;
             default:
                 break;
@@ -717,13 +905,13 @@ namespace {
         char detail[32];
         switch (LightingLimiter::CurrentStatus()) {
             case LightingLimiter::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "Lighting on other characters updates less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "Lighting on other characters updates less often", "Starts in a match.");
                 break;
             case LightingLimiter::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Lighting on other characters updates less often", RateDetail(rate, detail, sizeof(detail)));
+                SetStatus(UiWidgets::Tone::Success, "Lighting on other characters updates less often", RateDetail(rate, detail, sizeof(detail)));
                 break;
             case LightingLimiter::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Lighting rate is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Lighting rate is not supported by this game version");
                 break;
             default:
                 break;
@@ -735,11 +923,11 @@ namespace {
         if (!PerformanceProduct::state.boost.outOfSight) return;
         const bool unsupported = AnimationLimiter::CurrentStatus() == AnimationLimiter::Status::Unsupported || LightingLimiter::CurrentStatus() == LightingLimiter::Status::Unsupported || EffectsLimiter::CurrentStatus() == EffectsLimiter::Status::Unsupported;
         if (unsupported) {
-            AddChange(UiWidgets::Tone::Warning, "Slowing things out of sight is not fully supported by this game version");
+            SetStatus(UiWidgets::Tone::Warning, "Slowing things out of sight is not fully supported by this game version");
         } else if (AnimationLimiter::CurrentStatus() == AnimationLimiter::Status::Waiting) {
-            AddChange(UiWidgets::Tone::Neutral, "Things out of sight update less often", "Starts in a match.");
+            SetStatus(UiWidgets::Tone::Neutral, "Things out of sight update less often", "Starts in a match.");
         } else {
-            AddChange(UiWidgets::Tone::Success, "Things out of sight update less often", "30 times a second");
+            SetStatus(UiWidgets::Tone::Success, "Things out of sight update less often", "30 times a second");
         }
     }
 
@@ -748,14 +936,14 @@ namespace {
         char detail[32];
         switch (AnimationLimiter::CurrentStatus()) {
             case AnimationLimiter::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "Your hidden body animates less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "Your hidden body animates less often", "Starts in a match.");
                 break;
             case AnimationLimiter::Status::Active:
                 std::snprintf(detail, sizeof(detail), "%g times a second", PerformanceProduct::HiddenBodyUpdatesPerSecond(DisplayRate::Hertz()));
-                AddChange(UiWidgets::Tone::Success, "Your hidden body animates less often", detail);
+                SetStatus(UiWidgets::Tone::Success, "Your hidden body animates less often", detail);
                 break;
             case AnimationLimiter::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Slowing your hidden body is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Slowing your hidden body is not supported by this game version");
                 break;
             default:
                 break;
@@ -766,13 +954,13 @@ namespace {
         if (!PerformanceProduct::state.boost.ambientMapEffects) return;
         switch (EffectsLimiter::CurrentStatus()) {
             case EffectsLimiter::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "Decorative map effects update less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "Decorative map effects update less often", "Starts in a match.");
                 break;
             case EffectsLimiter::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Decorative map effects update less often", "15 times a second");
+                SetStatus(UiWidgets::Tone::Success, "Decorative map effects update less often", "15 times a second");
                 break;
             case EffectsLimiter::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Slowing map effects is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Slowing map effects is not supported by this game version");
                 break;
             default:
                 break;
@@ -783,10 +971,10 @@ namespace {
         if (!PerformanceProduct::state.boost.stripVisualClutter) return;
         switch (SceneOptimizer::ClutterStatus()) {
             case SceneOptimizer::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Camera effects and extra shadows are turned off");
+                SetStatus(UiWidgets::Tone::Success, "Camera effects and extra shadows are turned off");
                 break;
             case SceneOptimizer::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Stripping visual clutter is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Stripping visual clutter is not supported by this game version");
                 break;
             default:
                 break;
@@ -797,10 +985,10 @@ namespace {
         if (!PerformanceProduct::state.boost.skipDepthPrePass) return;
         switch (SceneOptimizer::DepthPrePassStatus()) {
             case SceneOptimizer::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Opaque objects are submitted once per frame", "Depth pre-pass skipped.");
+                SetStatus(UiWidgets::Tone::Success, "Opaque objects are submitted once per frame", "Depth pre-pass skipped.");
                 break;
             case SceneOptimizer::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Skipping the depth pre-pass is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Skipping the depth pre-pass is not supported by this game version");
                 break;
             default:
                 break;
@@ -813,13 +1001,13 @@ namespace {
         const char* text = cleanup == PerformanceProduct::MemoryCleanup::Smart ? "Memory is cleaned up while you are out of the fight" : "Memory is cleaned up every 5 minutes";
         switch (GarbageCollection::CurrentStatus()) {
             case GarbageCollection::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, text, "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, text, "Starts in a match.");
                 break;
             case GarbageCollection::Status::Active:
-                AddChange(UiWidgets::Tone::Success, text);
+                SetStatus(UiWidgets::Tone::Success, text);
                 break;
             case GarbageCollection::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Memory clean-up timing is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Memory clean-up timing is not supported by this game version");
                 break;
             default:
                 break;
@@ -829,10 +1017,10 @@ namespace {
     void CleanupWalkStatus() {
         switch (CleanupWalk::CurrentStatus()) {
             case CleanupWalk::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Memory clean-ups share their work between idle processor cores");
+                SetStatus(UiWidgets::Tone::Success, "Memory clean-ups share their work between idle processor cores");
                 break;
             case CleanupWalk::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Shorter clean-up pauses are not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Shorter clean-up pauses are not supported by this game version");
                 break;
             default:
                 break;
@@ -842,10 +1030,10 @@ namespace {
     void DecalWalkStatus() {
         switch (DecalWalk::CurrentStatus()) {
             case DecalWalk::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Bullet marks and other decals are fitted to surfaces faster");
+                SetStatus(UiWidgets::Tone::Success, "Bullet marks and other decals are fitted to surfaces faster");
                 break;
             case DecalWalk::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster decals are not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster decals are not supported by this game version");
                 break;
             default:
                 break;
@@ -855,10 +1043,10 @@ namespace {
     void AllocatorStatus() {
         switch (GameAllocator::CurrentStatus()) {
             case GameAllocator::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The game's memory requests are served faster");
+                SetStatus(UiWidgets::Tone::Success, "The game's memory requests are served faster");
                 break;
             case GameAllocator::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster memory requests are not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster memory requests are not supported by this game version");
                 break;
             default:
                 break;
@@ -868,13 +1056,13 @@ namespace {
     void TextureMemoryStatus() {
         switch (SceneOptimizer::TextureMemoryStatus()) {
             case SceneOptimizer::TextureStatus::Active:
-                AddChange(UiWidgets::Tone::Success, "Textures stay loaded at full detail");
+                SetStatus(UiWidgets::Tone::Success, "Textures stay loaded at full detail");
                 break;
             case SceneOptimizer::TextureStatus::TooLittleMemory:
-                AddChange(UiWidgets::Tone::Warning, "Keeping textures loaded needs a graphics card with 4 GB of memory");
+                SetStatus(UiWidgets::Tone::Warning, "Keeping textures loaded needs a graphics card with 4 GB of memory");
                 break;
             case SceneOptimizer::TextureStatus::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Keeping textures loaded is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Keeping textures loaded is not supported by this game version");
                 break;
             default:
                 break;
@@ -884,28 +1072,28 @@ namespace {
     void FullSpeedStatus() {
         if (!PerformanceProduct::state.boost.fullSpeedInBackground) return;
         if (WindowsScheduling::FullSpeedFailed()) {
-            AddChange(UiWidgets::Tone::Warning, "Full speed in the background is not supported by this CPU");
+            SetStatus(UiWidgets::Tone::Warning, "Full speed in the background is not supported by this CPU");
         } else {
-            AddChange(UiWidgets::Tone::Success, "Full speed while the game is in the background");
+            SetStatus(UiWidgets::Tone::Success, "Full speed while the game is in the background");
         }
     }
 
     void GameSchedulingStatus() {
         if (!PerformanceProduct::state.boost.gameScheduling) return;
         if (WindowsScheduling::GameSchedulingFailed()) {
-            AddChange(UiWidgets::Tone::Warning, "Priority game scheduling could not be turned on");
+            SetStatus(UiWidgets::Tone::Warning, "Priority game scheduling could not be turned on");
         } else if (WindowsScheduling::GameSchedulingActive()) {
-            AddChange(UiWidgets::Tone::Success, "Windows protects the game and graphics threads from background interruptions");
+            SetStatus(UiWidgets::Tone::Success, "Windows protects the game and graphics threads from background interruptions");
         }
     }
 
     void ProcessorHoldStatus() {
         switch (ProcessorHold::CurrentStatus()) {
             case ProcessorHold::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The game and graphics threads no longer step aside for other programs");
+                SetStatus(UiWidgets::Tone::Success, "The game and graphics threads no longer step aside for other programs");
                 break;
             case ProcessorHold::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Hold the CPU could not be turned on");
+                SetStatus(UiWidgets::Tone::Warning, "Hold the CPU could not be turned on");
                 break;
             default:
                 break;
@@ -915,10 +1103,10 @@ namespace {
     void UsageChecksStatus() {
         switch (UsageChecks::CurrentStatus()) {
             case UsageChecks::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The game's usage checks run in the background");
+                SetStatus(UiWidgets::Tone::Success, "The game's usage checks run in the background");
                 break;
             case UsageChecks::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Background usage checks could not be turned on");
+                SetStatus(UiWidgets::Tone::Warning, "Background usage checks could not be turned on");
                 break;
             default:
                 break;
@@ -928,10 +1116,10 @@ namespace {
     void TypingPopupsStatus() {
         switch (TypingPopups::CurrentStatus()) {
             case TypingPopups::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The game checks for typing pop-ups less often");
+                SetStatus(UiWidgets::Tone::Success, "The game checks for typing pop-ups less often");
                 break;
             case TypingPopups::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Fewer typing pop-up checks is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Fewer typing pop-up checks is not supported by this game version");
                 break;
             default:
                 break;
@@ -941,13 +1129,13 @@ namespace {
     void MouseMessagesStatus() {
         switch (MouseMessages::CurrentStatus()) {
             case MouseMessages::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "The game takes fewer mouse messages", "Starts while you aim.");
+                SetStatus(UiWidgets::Tone::Neutral, "The game takes fewer mouse messages", "Starts while you aim.");
                 break;
             case MouseMessages::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "The game takes fewer mouse messages");
+                SetStatus(UiWidgets::Tone::Success, "The game takes fewer mouse messages");
                 break;
             case MouseMessages::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Fewer mouse messages could not be turned on");
+                SetStatus(UiWidgets::Tone::Warning, "Fewer mouse messages could not be turned on");
                 break;
             default:
                 break;
@@ -957,16 +1145,16 @@ namespace {
     void BackgroundUpdatesStatus() {
         switch (BackgroundUpdates::CurrentStatus()) {
             case BackgroundUpdates::Status::Waiting:
-                AddChange(UiWidgets::Tone::Neutral, "Background work updates less often", "Starts in a match.");
+                SetStatus(UiWidgets::Tone::Neutral, "Background work updates less often", "Starts in a match.");
                 break;
             case BackgroundUpdates::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Background work updates less often");
+                SetStatus(UiWidgets::Tone::Success, "Background work updates less often");
                 break;
             case BackgroundUpdates::Status::Partial:
-                AddChange(UiWidgets::Tone::Warning, "Some background updates are not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Some background updates are not supported by this game version");
                 break;
             case BackgroundUpdates::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Fewer background updates is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Fewer background updates is not supported by this game version");
                 break;
             default:
                 break;
@@ -976,10 +1164,10 @@ namespace {
     void HelperJobsStatus() {
         switch (HelperJobs::CurrentStatus()) {
             case HelperJobs::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Helper threads get fewer, bigger jobs");
+                SetStatus(UiWidgets::Tone::Success, "Helper threads get fewer, bigger jobs");
                 break;
             case HelperJobs::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Fewer helper-thread jobs is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Fewer helper-thread jobs is not supported by this game version");
                 break;
             default:
                 break;
@@ -992,11 +1180,11 @@ namespace {
                 const ScriptCallCache::Usage usage = ScriptCallCache::CurrentUsage();
                 char detail[96] = "";
                 if (usage.lookupsPerFrame >= 1.f) std::snprintf(detail, sizeof(detail), "%.0f%% of %.0f lookups a frame come from memory.", usage.hitShare * 100.f, usage.lookupsPerFrame);
-                AddChange(UiWidgets::Tone::Success, "Script calls skip repeated function searches", detail[0] ? detail : nullptr);
+                SetStatus(UiWidgets::Tone::Success, "Script calls skip repeated function searches", detail[0] ? detail : nullptr);
                 break;
             }
             case ScriptCallCache::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster script calls is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster script calls is not supported by this game version");
                 break;
             default:
                 break;
@@ -1006,10 +1194,10 @@ namespace {
     void ScriptVariablesStatus() {
         switch (ScriptVariables::CurrentStatus()) {
             case ScriptVariables::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Script variables copy plain values directly");
+                SetStatus(UiWidgets::Tone::Success, "Script variables copy plain values directly");
                 break;
             case ScriptVariables::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster script variables is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster script variables is not supported by this game version");
                 break;
             default:
                 break;
@@ -1021,16 +1209,16 @@ namespace {
             case ControllerPolling::Status::Active: {
                 const int kept = ControllerPolling::KeptControllers();
                 if (kept == 0) {
-                    AddChange(UiWidgets::Tone::Neutral, "Controllers stay connected between frames", "Starts when a controller is plugged in.");
+                    SetStatus(UiWidgets::Tone::Neutral, "Controllers stay connected between frames", "Starts when a controller is plugged in.");
                     break;
                 }
                 char detail[48];
                 std::snprintf(detail, sizeof(detail), "%d controller%s.", kept, kept == 1 ? "" : "s");
-                AddChange(UiWidgets::Tone::Success, "Controllers stay connected between frames", detail);
+                SetStatus(UiWidgets::Tone::Success, "Controllers stay connected between frames", detail);
                 break;
             }
             case ControllerPolling::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster controller polling is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster controller polling is not supported by this game version");
                 break;
             default:
                 break;
@@ -1040,10 +1228,10 @@ namespace {
     void ServerLookupsStatus() {
         switch (ServerLookups::CurrentStatus()) {
             case ServerLookups::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Server lookups are paused in matches and run every 10 minutes outside them");
+                SetStatus(UiWidgets::Tone::Success, "Server lookups are paused in matches and run every 10 minutes outside them");
                 break;
             case ServerLookups::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Fewer server lookups is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Fewer server lookups is not supported by this game version");
                 break;
             default:
                 break;
@@ -1053,13 +1241,13 @@ namespace {
     void GpuSyncStatus() {
         switch (GpuSync::CurrentStatus()) {
             case GpuSync::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Graphics sync waits without repeated flushes");
+                SetStatus(UiWidgets::Tone::Success, "Graphics sync waits without repeated flushes");
                 break;
             case GpuSync::Status::Partial:
-                AddChange(UiWidgets::Tone::Warning, "Part of faster graphics sync is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Part of faster graphics sync is not supported by this game version");
                 break;
             case GpuSync::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster graphics sync is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Faster graphics sync is not supported by this game version");
                 break;
             default:
                 break;
@@ -1069,10 +1257,10 @@ namespace {
     void D3d11StateCacheStatus() {
         switch (D3D11StateCache::CurrentStatus()) {
             case D3D11StateCache::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "DirectX 11 state lookups and bindings are cached");
+                SetStatus(UiWidgets::Tone::Success, "DirectX 11 state lookups and bindings are cached");
                 break;
             case D3D11StateCache::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "DirectX 11 state cache is unavailable", "DirectX 11 only.");
+                SetStatus(UiWidgets::Tone::Warning, "DirectX 11 state cache is unavailable", "DirectX 11 only.");
                 break;
             default:
                 break;
@@ -1082,10 +1270,10 @@ namespace {
     void SpinLocksStatus() {
         switch (SpinLocks::CurrentStatus()) {
             case SpinLocks::Status::Active:
-                AddChange(UiWidgets::Tone::Success, "Thread locks spin briefly instead of sleeping right away");
+                SetStatus(UiWidgets::Tone::Success, "Thread locks spin briefly instead of sleeping right away");
                 break;
             case SpinLocks::Status::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Faster thread locks is not supported on this system");
+                SetStatus(UiWidgets::Tone::Warning, "Faster thread locks is not supported on this system");
                 break;
             default:
                 break;
@@ -1095,9 +1283,9 @@ namespace {
     void RenderHandOffStatus() {
         if (!PerformanceProduct::state.boost.renderHandOff || !EngineOptions::LookupDone()) return;
         if (EngineOptions::RenderHandOffActive()) {
-            AddChange(UiWidgets::Tone::Success, "The render thread picks up new work without being woken for it");
+            SetStatus(UiWidgets::Tone::Success, "The render thread picks up new work without being woken for it");
         } else if (!EngineOptions::HasRenderHandOff()) {
-            AddChange(UiWidgets::Tone::Warning, "Faster render hand-off is not supported by this game version");
+            SetStatus(UiWidgets::Tone::Warning, "Faster render hand-off is not supported by this game version");
         }
     }
 
@@ -1116,11 +1304,11 @@ namespace {
                 } else if (waits) {
                     std::snprintf(detail, sizeof(detail), "Reads input %.1f ms later in each frame.", waitMs);
                 }
-                AddChange(UiWidgets::Tone::Success, "Frames pace before reading input", detail[0] ? detail : nullptr);
+                SetStatus(UiWidgets::Tone::Success, "Frames pace before reading input", detail[0] ? detail : nullptr);
                 break;
             }
             case FrameLimiter::LowLatencyStatus::Unsupported:
-                AddChange(UiWidgets::Tone::Warning, "Low latency mode is not supported by this game version");
+                SetStatus(UiWidgets::Tone::Warning, "Low latency mode is not supported by this game version");
                 break;
             default:
                 break;
@@ -1153,9 +1341,8 @@ namespace {
         }
     }
 
-    // The profiles side by side, each with its estimate; a narrow page wraps
-    // them onto more rows.
-    void ProfileTiles() {
+    // The profiles side by side, each with what it is estimated to add.
+    void ProfileDials() {
         struct ProfileChoice {
             const char* id;
             const char* title;
@@ -1167,36 +1354,33 @@ namespace {
             {"off", "Off", nullptr, PerformanceProduct::BoostProfile::Off, 0},
             {"minimal", "Minimal", "Gives the game its own CPU cores for the biggest jump with zero visual changes.", PerformanceProduct::BoostProfile::Minimal, 1},
             {"recommended", "Recommended", "Adds invisible engine, sync, and HUD tweaks while keeping the game looking identical.", PerformanceProduct::BoostProfile::Recommended, 2},
-            {"maximum", "Maximum", "Pushes every safe FPS tweak, including simpler effects, while the HUD and animation stay smooth.", PerformanceProduct::BoostProfile::Maximum, 3},
-            {"custom", "Custom", "Starts from the current profile and lets you change every option.", PerformanceProduct::BoostProfile::Custom, -1},
+            {"maximum", "Maximum", "Pushes every safe FPS tweak, including simpler effects, while the HUD and animation stay smooth. Switch to Recommended if it ever feels unstable.", PerformanceProduct::BoostProfile::Maximum, 3},
+            {"custom", "Custom", "Your own mix. Changing any option below starts it from the profile you are on.", PerformanceProduct::BoostProfile::Custom, -1},
         };
         constexpr int kCount = IM_ARRAYSIZE(kProfiles);
         auto& state = PerformanceProduct::state;
-        UiWidgets::BeginSection("Profile", "Pick a preset or fine-tune every tweak under Custom; switch to Recommended if Maximum ever feels unstable.");
-        UiWidgets::BeginBlock();
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const float available = ImGui::GetContentRegionAvail().x;
-        const int perRow = std::clamp(static_cast<int>((available + gap) / (ImGui::GetFontSize() * 8.5f + gap)), 1, kCount);
-        const float width = std::floor((available - gap * static_cast<float>(perRow - 1)) / static_cast<float>(perRow));
+        const float gap = std::round(ImGui::GetFontSize() * 1.2f);
+        UiWidgets::CenterDials(kCount, gap);
         for (int index = 0; index < kCount; ++index) {
             const ProfileChoice& choice = kProfiles[index];
-            if (index % perRow != 0) ImGui::SameLine(0.0f, gap);
+            if (index > 0) ImGui::SameLine(0.0f, gap);
             const bool selected = state.boostProfile == choice.profile;
-            // Custom has an estimate only for the options it holds now. An
-            // empty estimate still takes its line, so every tile is as tall.
-            char estimate[32] = "";
-            if (choice.profile != PerformanceProduct::BoostProfile::Custom) {
-                ProfileEstimate(estimate, PerformanceProduct::BoostPreset(choice.profile));
-            } else if (selected) {
-                ProfileEstimate(estimate, state.boost);
-            }
-            if (!UiWidgets::ChoiceCard(choice.id, choice.title, estimate, choice.description, selected, ImVec2(width, 0.0f), DrawProfileIcon, choice.iconLevel)) continue;
-            // Custom starts from the options of the profile before it.
+            // Custom has options to estimate only while it is on.
+            const bool custom = choice.profile == PerformanceProduct::BoostProfile::Custom;
+            const bool estimated = !custom || selected;
+            const ProfileEstimate estimate = estimated ? EstimateProfile(custom ? state.boost : PerformanceProduct::BoostPreset(choice.profile)) : ProfileEstimate{};
+            UiWidgets::DialContent content;
+            content.text = estimated ? estimate.text : nullptr;
+            content.amount = estimate.amount;
+            content.icon = DrawProfileIcon;
+            content.iconValue = choice.iconLevel;
+            char hint[256];
+            const char* description = choice.description;
+            if (description && estimate.percent > 0) description = HintNote(hint, description, UiWidgets::Tone::Success, "Estimated for your PC");
+            if (!UiWidgets::DialOption(choice.id, choice.title, content, description, selected)) continue;
             state.boostProfile = choice.profile;
-            if (choice.profile != PerformanceProduct::BoostProfile::Custom) state.boost = PerformanceProduct::BoostPreset(choice.profile);
+            if (!custom) state.boost = PerformanceProduct::BoostPreset(choice.profile);
         }
-        UiWidgets::EndBlock();
-        UiWidgets::EndSection();
     }
 
     using Readout = bool PerformanceProduct::State::*;
@@ -1272,26 +1456,34 @@ namespace {
     }
 
     struct SetupChoice {
-        const char* id;
-        const char* title;
-        const char* detail;
-        int value;
-        int iconLevel;
+        const char* id = nullptr;
+        const char* title = nullptr;
+        // Under the title, for a choice without an estimate.
+        const char* detail = nullptr;
+        int value = 0;
+        int iconLevel = 0;
+        std::optional<ProfileEstimate> estimate;
     };
 
-    // One row of choices. Returns the newly picked value, or -1.
+    // One row of dials. Returns the newly picked value, or -1.
     int SetupChoiceRow(const char* title, const SetupChoice* choices, const int count, const int selected, const UiWidgets::TileIconFn icon) {
         UiWidgets::SubHeader(title);
-        ImGui::Dummy(ImVec2(0.0f, 2.0f));
-        const float gap = ImGui::GetStyle().ItemSpacing.x;
-        const float width = std::floor((ImGui::GetContentRegionAvail().x - gap * static_cast<float>(count - 1)) / static_cast<float>(count));
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        const float gap = std::round(ImGui::GetFontSize() * 0.4f);
+        UiWidgets::CenterDials(count, gap);
         int picked = -1;
         for (int index = 0; index < count; ++index) {
             const SetupChoice& choice = choices[index];
             if (index > 0) ImGui::SameLine(0.0f, gap);
-            if (UiWidgets::ChoiceCard(choice.id, choice.title, choice.detail, nullptr, choice.value == selected, ImVec2(width, 0.0f), icon, choice.iconLevel)) picked = choice.value;
+            UiWidgets::DialContent content;
+            content.text = choice.estimate ? choice.estimate->text : nullptr;
+            content.amount = choice.estimate ? choice.estimate->amount : 0.0f;
+            content.icon = icon;
+            content.iconValue = choice.iconLevel;
+            content.detail = choice.detail;
+            if (UiWidgets::DialOption(choice.id, choice.title, content, nullptr, choice.value == selected)) picked = choice.value;
         }
-        ImGui::Dummy(ImVec2(0.0f, std::round(ImGui::GetFontSize() * 0.9f)));
+        ImGui::Dummy(ImVec2(0.0f, std::round(ImGui::GetFontSize() * 0.6f)));
         return picked;
     }
 
@@ -1334,14 +1526,11 @@ namespace {
             {{"custom", "Your options", nullptr, static_cast<int>(BoostProfile::Custom), -1}, customBoost, false},
         };
         SetupChoice boostChoices[std::size(kBoostOffers)];
-        char estimates[std::size(kBoostOffers)][32];
         int boostCount = 0;
         for (const BoostOffer& offer : kBoostOffers) {
             if (!offer.always && offer.choice.value != static_cast<int>(start->profile)) continue;
-            ProfileEstimate(estimates[boostCount], offer.boost);
             boostChoices[boostCount] = offer.choice;
-            boostChoices[boostCount].detail = estimates[boostCount];
-            ++boostCount;
+            boostChoices[boostCount++].estimate = EstimateProfile(offer.boost);
         }
         const int pickedBoost = SetupChoiceRow("Boost", boostChoices, boostCount, static_cast<int>(state.boostProfile), DrawProfileIcon);
         if (pickedBoost >= 0) {
@@ -1349,12 +1538,11 @@ namespace {
             state.boost = state.boostProfile == BoostProfile::Custom ? customBoost : PerformanceProduct::BoostPreset(state.boostProfile);
         }
 
-        // An empty detail still takes its line, so every tile is as tall.
-        static constexpr SetupChoice kStatsChoices[] = {
-            {"statsOff", "Off", "", StatsOff, 0},
+        static const SetupChoice kStatsChoices[] = {
+            {"statsOff", "Off", nullptr, StatsOff, 0},
             {"statsSimple", "Simple", "FPS and ping", StatsSimple, 1},
             {"statsDetailed", "Detailed", "Lows, graph, network", StatsDetailed, 2},
-            {"statsCustom", "Your panel", "", StatsCustom, -1},
+            {"statsCustom", "Your panel", nullptr, StatsCustom, -1},
         };
         const int statsCount = start->stats == StatsCustom ? 4 : 3;
         const int pickedStats = SetupChoiceRow("In-game stats", kStatsChoices, statsCount, CurrentStatsLayout(state), DrawStatsIcon);
@@ -1372,210 +1560,194 @@ namespace {
         SetupSheet::End();
     }
 
-    void ChangeList(const char* title, const std::size_t begin, const std::size_t end) {
-        if (begin == end) return;
-        UiWidgets::BeginSection(title);
-        for (std::size_t index = begin; index < end; ++index) {
-            const ChangeLine& line = g_changes[index];
-            UiWidgets::StatusLine(line.tone, line.text, line.detail[0] ? line.detail : nullptr, line.pulse);
-        }
-        UiWidgets::EndSection();
+    // Options that depend on the one above them stand further in and grey out
+    // while it is off.
+    void BeginDependent(const bool available) {
+        ImGui::Indent(UiWidgets::RingIndent());
+        ImGui::BeginDisabled(!available);
     }
 
-    // What a profile changes, in the two columns its options take under
-    // Custom: the processor, memory, Windows, and display on the left, the
-    // game on the right.
-    void ProfileChanges() {
-        const auto& boost = PerformanceProduct::state.boost;
-        g_changes.clear();
-        if (boost.dedicatedCore) CoreStatuses();
-        MemoryCleanupStatus();
-        CleanupWalkStatus();
-        AllocatorStatus();
-        TextureMemoryStatus();
-        if (boost.gamePriority != PerformanceProduct::GamePriority::Default) AddChange(UiWidgets::Tone::Success, "The game goes first when programs compete for the CPU");
-        FullSpeedStatus();
-        GameSchedulingStatus();
-        ProcessorHoldStatus();
-        UsageChecksStatus();
-        TypingPopupsStatus();
-        MouseMessagesStatus();
-        LowLatencyStatus();
-        const std::size_t systemCount = g_changes.size();
-        HudRefreshStatus();
-        HudScreenRateStatus();
-        HudCaptureStatus();
-        HudCacheStatus();
-        AnimationStatus();
-        LightingStatus();
-        OutOfSightStatus();
-        HiddenBodyStatus();
-        AmbientMapEffectsStatus();
-        ClutterStatus();
-        DepthPrePassStatus();
-        DecalWalkStatus();
-        BackgroundUpdatesStatus();
-        HelperJobsStatus();
-        ScriptCallCacheStatus();
-        ScriptVariablesStatus();
-        ControllerPollingStatus();
-        ServerLookupsStatus();
-        GpuSyncStatus();
-        D3d11StateCacheStatus();
-        SpinLocksStatus();
-        RenderHandOffStatus();
+    void EndDependent() {
+        ImGui::EndDisabled();
+        ImGui::Unindent(UiWidgets::RingIndent());
+    }
 
-        UiWidgets::BeginColumns("changeColumns", 2, ImGui::GetFontSize() * 24.0f);
-        ChangeList("System", 0, systemCount);
-        UiWidgets::NextColumn();
-        ChangeList("Game", systemCount, g_changes.size());
-        UiWidgets::EndColumns();
+    // An option this PC or game cannot have, which reads off.
+    void UnavailableOption(const char* label, const char* why) {
+        bool off = false;
+        ImGui::BeginDisabled();
+        UiWidgets::RingSwitch(label, &off, why);
+        ImGui::EndDisabled();
+    }
+
+    // A switch the engine has a default for, which counts until the player
+    // sets it.
+    void EngineSwitchOption(const char* label, PerformanceProduct::EngineSwitch* setting, const bool on, const char* help) {
+        bool value = on;
+        if (!UiWidgets::RingSwitch(label, &value, help)) return;
+        *setting = value ? PerformanceProduct::EngineSwitch::On : PerformanceProduct::EngineSwitch::Off;
+        UseCustomProfile();
+    }
+
+    void WriteAwakeTime(const float milliseconds, char* buffer, const std::size_t size) {
+        std::snprintf(buffer, size, "%.2f ms", milliseconds);
     }
 
     // Engine options the game version lacks, or that are still being looked
     // for, are left out.
-    void EngineSettings() {
+    void EngineOptionRings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
-        UiWidgets::BeginSection("Engine");
-        SwitchRow("Fewer background updates", &boost.fewerBackgroundUpdates, HintFps(help, "Slows background systems like sound positions, streaming, overlays, voice, and RGB sync during matches.", g_estimate.BackgroundUpdatesShare()));
-        SwitchRow("Fewer helper-thread jobs", &boost.fewerHelperJobs, HintFps(help, "Batches animation and effect work into fewer jobs to cut thread wake-up overhead.", g_estimate.HelperJobsShare()));
-        SwitchRow("Faster script calls", &boost.scriptCallCache, HintFps(help, "Speeds up the game's own logic with zero visual changes.", g_estimate.ScriptCallCacheShare()));
-        SwitchRow("Faster script variables", &boost.scriptVariables, HintFps(help, "Speeds up how the game's own logic reads its values, with zero visual changes.", g_estimate.ScriptVariablesShare()));
-        SwitchRow("Faster controller polling", &boost.fasterControllerPolling);
-        SwitchRow("Fewer server lookups", &boost.fewerServerLookups, HintNote(help, "Pauses server discovery checks during matches so they stop freezing your game.", UiWidgets::Tone::Info, "Prevents ~500 ms freezes"));
-        SwitchRow("Faster graphics sync", &boost.fasterGpuSync, HintFps(help, "Stops the render thread from spamming GPU flushes while waiting for frame sync.", g_estimate.GpuSyncShare()));
-        SwitchRow("DirectX 11 state cache", &boost.d3d11StateCache, HintFps(help, "Caches engine state lookups and skips duplicate DirectX 11 driver calls with zero visual changes.", g_estimate.D3d11StateCacheShare()));
-        SwitchRow("Faster thread locks", &boost.spinLocks, HintNote(help, "Lets busy engine locks spin briefly instead of putting threads to sleep on short waits.", UiWidgets::Tone::Info, "Better 1% lows"));
+        UiWidgets::BeginRings("Engine");
+        Option("Fewer background updates", &boost.fewerBackgroundUpdates, HintFps(help, "Slows background systems like sound positions, streaming, overlays, voice, and RGB sync during matches.", g_estimate.BackgroundUpdatesShare()), BackgroundUpdatesStatus);
+        Option("Fewer helper-thread jobs", &boost.fewerHelperJobs, HintFps(help, "Batches animation and effect work into fewer jobs to cut thread wake-up overhead.", g_estimate.HelperJobsShare()), HelperJobsStatus);
+        Option("Faster script calls", &boost.scriptCallCache, HintFps(help, "Speeds up the game's own logic with zero visual changes.", g_estimate.ScriptCallCacheShare()), ScriptCallCacheStatus);
+        Option("Faster script variables", &boost.scriptVariables, HintFps(help, "Speeds up how the game's own logic reads its values, with zero visual changes.", g_estimate.ScriptVariablesShare()), ScriptVariablesStatus);
+        Option("Faster controller polling", &boost.fasterControllerPolling, nullptr, ControllerPollingStatus);
+        Option("Fewer server lookups", &boost.fewerServerLookups, HintNote(help, "Pauses server discovery checks during matches so they stop freezing your game.", UiWidgets::Tone::Info, "Prevents ~500 ms freezes"), ServerLookupsStatus);
+        Option("Faster graphics sync", &boost.fasterGpuSync, HintFps(help, "Stops the render thread from spamming GPU flushes while waiting for frame sync.", g_estimate.GpuSyncShare()), GpuSyncStatus);
+        Option("DirectX 11 state cache", &boost.d3d11StateCache, HintFps(help, "Caches engine state lookups and skips duplicate DirectX 11 driver calls with zero visual changes.", g_estimate.D3d11StateCacheShare()), D3d11StateCacheStatus);
+        Option("Faster thread locks", &boost.spinLocks, HintNote(help, "Lets busy engine locks spin briefly instead of putting threads to sleep on short waits.", UiWidgets::Tone::Info, "Better 1% lows"), SpinLocksStatus);
         EngineOptions::RequestLookup();
         SceneOptimizer::RequestLookup();
         const bool found = EngineOptions::LookupDone();
         if (found && EngineOptions::HasRenderHandOff()) {
-            SwitchRow("Faster render hand-off", &boost.renderHandOff, HintNote(help, "The render thread watches for new work for a moment before it sleeps, so the game thread no longer has to wake it for every piece of work.", UiWidgets::Tone::Info, "A few percent more FPS"));
+            Option("Faster render hand-off", &boost.renderHandOff, HintNote(help, "The render thread watches for new work for a moment before it sleeps, so the game thread no longer has to wake it for every piece of work.", UiWidgets::Tone::Info, "A few percent more FPS"), RenderHandOffStatus);
         }
         if (found && EngineOptions::HasAsyncTick()) {
-            bool asyncTick = boost.asyncTick == PerformanceProduct::EngineSwitch::GameDefault ? EngineOptions::AsyncTickByDefault() : boost.asyncTick == PerformanceProduct::EngineSwitch::On;
-            if (SwitchRow("Parallel game updates", &asyncTick, HintNote(help, "Spreads actor updates across multiple CPU cores at once.", UiWidgets::Tone::Neutral, "Results vary by PC"))) {
-                boost.asyncTick = asyncTick ? PerformanceProduct::EngineSwitch::On : PerformanceProduct::EngineSwitch::Off;
-            }
+            const bool asyncTick = boost.asyncTick == PerformanceProduct::EngineSwitch::GameDefault ? EngineOptions::AsyncTickByDefault() : boost.asyncTick == PerformanceProduct::EngineSwitch::On;
+            EngineSwitchOption("Parallel game updates", &boost.asyncTick, asyncTick, HintNote(help, "Spreads actor updates across multiple CPU cores at once.", UiWidgets::Tone::Neutral, "Results vary by PC"));
         }
         if (SceneOptimizer::HasThreadLag()) {
-            bool threadLag = boost.threadLag == PerformanceProduct::EngineSwitch::GameDefault ? SceneOptimizer::ThreadLagByDefault() : boost.threadLag == PerformanceProduct::EngineSwitch::On;
+            const bool threadLag = boost.threadLag == PerformanceProduct::EngineSwitch::GameDefault ? SceneOptimizer::ThreadLagByDefault() : boost.threadLag == PerformanceProduct::EngineSwitch::On;
             const char* lagHelp = threadLag ? HintFps(help, "Lets the CPU start the next frame while the GPU draws the current one for higher FPS.", g_estimate.ThreadLagShare()) : HintNote(help, "Lets the CPU start the next frame while the GPU draws the current one for higher FPS.", UiWidgets::Tone::Warning, "Off lowers input lag, costs FPS");
-            if (SwitchRow("Draw one frame behind", &threadLag, lagHelp)) {
-                boost.threadLag = threadLag ? PerformanceProduct::EngineSwitch::On : PerformanceProduct::EngineSwitch::Off;
-            }
+            EngineSwitchOption("Draw one frame behind", &boost.threadLag, threadLag, lagHelp);
         }
         if (found && EngineOptions::HasFastEvents()) {
-            static constexpr const char* kFastEvents[] = {"Off", "Game thread", "All threads"};
-            int fastEvents = static_cast<int>(boost.fastEvents);
-            if (UiWidgets::SegmentedRow("fastEvents", "Fast thread wake-up", kFastEvents, IM_ARRAYSIZE(kFastEvents), &fastEvents, HintNote(help, "Keeps worker threads briefly awake between frames so they react faster to new work.", UiWidgets::Tone::Info, "Better 1% lows"))) {
-                boost.fastEvents = static_cast<PerformanceProduct::FastEvents>(fastEvents);
-            }
-            const bool spinning = boost.fastEvents != PerformanceProduct::FastEvents::Off;
-            if (!spinning) ImGui::BeginDisabled();
+            static constexpr UiWidgets::Segment kFastEvents[] = {{"Off"}, {"Game thread"}, {"All threads"}};
+            ChoiceOption("fastEvents", "Fast thread wake-up", &boost.fastEvents, PerformanceProduct::FastEvents::Off, kFastEvents, IM_ARRAYSIZE(kFastEvents), HintNote(help, "Keeps worker threads briefly awake between frames so they react faster to new work.", UiWidgets::Tone::Info, "Better 1% lows"));
+            BeginDependent(boost.fastEvents != PerformanceProduct::FastEvents::Off);
             float awakeMilliseconds = static_cast<float>(boost.fastEventsAwakeMicroseconds) / 1000.0f;
-            if (SliderRow("fastEventsAwake", "Stay awake for", &awakeMilliseconds, 0.04f, 4.0f, "%.2f ms", "How long threads stay ready before sleeping (higher uses more CPU power).")) {
+            if (UiWidgets::RingAmount("fastEventsAwake", "Stay awake for", &awakeMilliseconds, 0.04f, 4.0f, WriteAwakeTime, "How long threads stay ready before sleeping (higher uses more CPU power).")) {
                 boost.fastEventsAwakeMicroseconds = static_cast<int>(std::round(awakeMilliseconds * 1000.0f));
+                UseCustomProfile();
             }
-            if (!spinning) ImGui::EndDisabled();
+            EndDependent();
         }
-        UiWidgets::EndSection();
+        UiWidgets::EndRings();
     }
 
-    // On a CPU whose cores all share the same cache the row is greyed out
-    // and reads off.
-    void CacheCoresRow() {
-        const int cores = CpuMonitor::ExtraCacheCores();
-        if (cores == 0) {
-            bool off = false;
-            ImGui::BeginDisabled();
-            SwitchRow("Keep the game on the cores with extra cache", &off, "Your CPU does not have separate extra-cache cores.");
-            ImGui::EndDisabled();
-            return;
-        }
-        char text[96];
-        char help[256];
-        std::snprintf(text, sizeof(text), "Keeps the game on your %d extra-cache cores for faster memory access.", cores);
-        SwitchRow("Keep the game on the cores with extra cache", &PerformanceProduct::state.boost.cacheCores, HintFps(help, text, g_estimate.CacheCoresShare()));
-    }
-
-    // Options of the dedicated core sit indented under its switch and grey out
-    // while it is off. The cores to pick from follow.
-    void CoreSettings() {
+    // Which CPU the game runs on, and the CPUs to pick another from in a
+    // pop-up, which is all that measures them.
+    void CorePick() {
         auto& boost = PerformanceProduct::state.boost;
-        char help[256];
-        UiWidgets::BeginSection("CPU core");
-        SwitchRow("Dedicated CPU core", &boost.dedicatedCore, HintFps(help, "Pins the game to a quiet, fast CPU core of its own so background work stops fighting it.", g_estimate.DedicatedCoreShare()));
-        ImGui::Indent(22.0f);
-        if (!boost.dedicatedCore) ImGui::BeginDisabled();
-        SwitchRow("Second core for graphics", &boost.dedicatedRenderCore, HintFps(help, "Gives rendering its own separate CPU core so it never stalls the game thread.", g_estimate.RenderCoreShare()));
-        CacheCoresRow();
-        if (!CoreClearing::Supported()) {
-            bool off = false;
-            ImGui::BeginDisabled();
-            SwitchRow("Move other programs away", &off, "Not supported on this system.");
-            ImGui::EndDisabled();
-        } else {
-            SwitchRow("Move other programs away", &boost.clearReservedCores, HintNote(help, "Pushes your other open apps off the game's reserved cores.", UiWidgets::Tone::Info, "Better 1% lows"));
-        }
-        SwitchRow("Avoid cores busy with devices", &boost.avoidInterruptCores, HintNote(help, "Skips cores busy with mouse, network, and audio interrupts (shown in amber below).", UiWidgets::Tone::Info, "Better 1% lows"));
-        if (!boost.dedicatedCore) ImGui::EndDisabled();
-        ImGui::Unindent(22.0f);
-        if (boost.dedicatedCore) {
-            UiWidgets::BeginBlock();
+        // A part of the ring stands for a few CPUs on a PC with many.
+        const int parts = std::clamp(g_estimate.hardware.physicalCores, 2, 8);
+        const bool picked = boost.dedicatedCpu >= 0;
+        const int cpu = picked ? boost.dedicatedCpu : DedicatedCore::CurrentStatus() == DedicatedCore::Status::Active ? DedicatedCore::ReservedCpu() : -1;
+        char value[48] = "Automatic";
+        if (cpu >= 0) std::snprintf(value, sizeof(value), picked ? "CPU %d" : "CPU %d, automatic", cpu);
+        const int part = cpu < 0 ? -1 : (std::min)(parts - 1, cpu * parts / (std::max)(1, g_estimate.hardware.logicalCores));
+        if (UiWidgets::RingButton("dedicatedCpu", "Runs on", value, parts, part, "Pick the CPU for the game, and one for graphics with a second core.")) ImGui::OpenPopup("##corePicker");
+
+        ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 48.5f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 8.0f));
+        if (ImGui::BeginPopup("##corePicker")) {
+            UiWidgets::SubHeader(boost.dedicatedRenderCore ? "Click a CPU for the game, right-click one for graphics" : "Click a CPU for the game");
+            const int gameCpu = boost.dedicatedCpu;
+            const int renderCpu = boost.dedicatedRenderCpu;
             CorePicker::Render(boost.dedicatedCpu, boost.dedicatedRenderCore ? &boost.dedicatedRenderCpu : nullptr);
-            UiWidgets::EndBlock();
+            if (boost.dedicatedCpu != gameCpu || boost.dedicatedRenderCpu != renderCpu) UseCustomProfile();
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
         }
-        UiWidgets::EndSection();
+        ImGui::PopStyleVar(2);
     }
 
-    void RateSettings() {
+    void CoreOptionRings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
-        UiWidgets::BeginSection("HUD");
-        RateRow("hudRefresh", "Refresh rate", &boost.hudRefresh, "Updates HUD numbers and bars less often to save CPU time (very low rates can flicker).", 0.045f);
-        SwitchRow("Redraw once per screen refresh", &boost.hudAtScreenRate, HintFps(help, "Rebuilds the HUD once per screen refresh instead of every frame during matches.", g_estimate.HudScreenRateShare()));
-        SwitchRow("Skip unchanged frames", &boost.reuseUnchangedHud, HintFps(help, "Skips rebuilding the HUD on frames where nothing on screen changed.", g_estimate.ReuseHudShare()));
-        ImGui::Indent(22.0f);
-        if (!boost.reuseUnchangedHud) ImGui::BeginDisabled();
-        SwitchRow("Reuse the HUD picture", &boost.reuseHudPicture, HintFps(help, "Shows the last drawn HUD again until something on it changes, saving graphics work.", g_estimate.ReuseHudPictureShare()));
-        if (!boost.reuseUnchangedHud) ImGui::EndDisabled();
-        ImGui::Unindent(22.0f);
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("Other characters");
-        RateRow("animationRate", "Animation", &boost.animationRate, "Updates other players' animations less often to free up CPU time (low rates can look choppy).", 0.035f);
-        RateRow("lightingRate", "Lighting", &boost.lightingRate, "Refreshes dynamic lighting on other champions and objects less often during matches.", 0.024f);
-        SwitchRow("Slower when out of sight", &boost.outOfSight, HintFps(help, "Drops animations, lighting, and effects for off-screen players down to 30 times a second.", g_estimate.OutOfSightShare()));
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("Your character");
-        SwitchRow("Slower hidden body", &boost.ownHiddenBody, HintFps(help, "In first person, animates your own hidden third-person body once per screen refresh instead of every frame.", g_estimate.HiddenBodyShare()));
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("All characters");
-        const bool holdsAnimation = HoldsAnimation(boost);
-        if (!holdsAnimation) ImGui::BeginDisabled();
-        SwitchRow("Fewer size checks", &boost.reuseBounds, HintFps(help, "Measures how much room a character takes up only when its pose or facing changes, not on every frame. Works with the slower animation options above.", g_estimate.ReuseBoundsShare()));
-        if (!holdsAnimation) ImGui::EndDisabled();
-        UiWidgets::EndSection();
-
-        UiWidgets::BeginSection("Scene");
-        SwitchRow("Strip visual clutter", &boost.stripVisualClutter, HintFps(help, "Turns off camera effects, ragdolls, foliage sway, and extra shadows and lights left on at Low. Fog, foliage, and props stay.", g_estimate.ClutterShare()));
-        const char* prePassHelp = g_estimate.gpuBound ? HintNote(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", UiWidgets::Tone::Warning, "Best when CPU-bound (you look GPU-bound)") : HintFps(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", g_estimate.DepthPrePassShare());
-        SwitchRow("Skip depth pre-pass", &boost.skipDepthPrePass, prePassHelp);
-        SwitchRow("Slower map effects", &boost.ambientMapEffects, HintFps(help, "Slows decorative map particles to 15 Hz in matches while keeping champion abilities at full speed.", g_estimate.AmbientMapShare()));
-        SwitchRow("Faster decals", &boost.fasterDecals, HintNote(help, "Fits bullet marks and other decals to the surface they land on in less time. They look the same.", UiWidgets::Tone::Info, "Fewer hitches"));
-        UiWidgets::EndSection();
+        UiWidgets::BeginRings("CPU core");
+        Option("Dedicated CPU core", &boost.dedicatedCore, HintFps(help, "Pins the game to a quiet, fast CPU core of its own so background work stops fighting it.", g_estimate.DedicatedCoreShare()), DedicatedCoreStatus);
+        BeginDependent(boost.dedicatedCore);
+        CorePick();
+        Option("Second core for graphics", &boost.dedicatedRenderCore, HintFps(help, "Gives rendering its own separate CPU core so it never stalls the game thread.", g_estimate.RenderCoreShare()), RenderCoreStatus);
+        if (const int cores = CpuMonitor::ExtraCacheCores(); cores > 0) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "Keeps the game on your %d extra-cache cores for faster memory access.", cores);
+            Option("Stay on the extra-cache cores", &boost.cacheCores, HintFps(help, text, g_estimate.CacheCoresShare()), CacheCoresStatus);
+        } else {
+            UnavailableOption("Stay on the extra-cache cores", "Your CPU does not have separate extra-cache cores.");
+        }
+        if (CoreClearing::Supported()) {
+            Option("Move other programs away", &boost.clearReservedCores, HintNote(help, "Pushes your other open apps off the game's reserved cores.", UiWidgets::Tone::Info, "Better 1% lows"), OtherProgramsStatus);
+        } else {
+            UnavailableOption("Move other programs away", "Not supported on this system.");
+        }
+        Option("Avoid cores busy with devices", &boost.avoidInterruptCores, HintNote(help, "Skips cores busy with mouse, network, and audio interrupts (shown in amber where you pick the CPU).", UiWidgets::Tone::Info, "Better 1% lows"));
+        EndDependent();
+        UiWidgets::EndRings();
     }
 
-    void MemorySettings() {
+    void HudOptionRings() {
+        auto& boost = PerformanceProduct::state.boost;
+        char help[256];
+        UiWidgets::BeginRings("HUD");
+        RateOption("hudRefresh", "Refresh rate", &boost.hudRefresh, "Updates HUD numbers and bars less often to save CPU time (very low rates can flicker).", 0.045f, HudRefreshStatus);
+        Option("Redraw once per screen refresh", &boost.hudAtScreenRate, HintFps(help, "Rebuilds the HUD once per screen refresh instead of every frame during matches.", g_estimate.HudScreenRateShare()), HudScreenRateStatus);
+        Option("Skip unchanged frames", &boost.reuseUnchangedHud, HintFps(help, "Skips rebuilding the HUD on frames where nothing on screen changed.", g_estimate.ReuseHudShare()), HudCaptureStatus);
+        BeginDependent(boost.reuseUnchangedHud);
+        Option("Reuse the HUD picture", &boost.reuseHudPicture, HintFps(help, "Shows the last drawn HUD again until something on it changes, saving graphics work.", g_estimate.ReuseHudPictureShare()), HudCacheStatus);
+        EndDependent();
+        UiWidgets::EndRings();
+    }
+
+    // Position smoothing is apart from the profiles, since it changes where
+    // players are drawn and not how fast the game runs.
+    void CharacterOptionRings() {
+        auto& state = PerformanceProduct::state;
+        auto& boost = state.boost;
+        char help[256];
+        UiWidgets::BeginRings("Characters");
+        RateOption("animationRate", "Animation", &boost.animationRate, "Updates other players' animations less often to free up CPU time (low rates can look choppy).", 0.035f, AnimationStatus);
+        RateOption("lightingRate", "Lighting", &boost.lightingRate, "Refreshes dynamic lighting on other champions and objects less often during matches.", 0.024f, LightingStatus);
+        static constexpr UiWidgets::Segment kSmoothing[] = {
+            {"Game", nullptr, true, "The game slides players to each new position over an eighth of a second."},
+            {"Half", nullptr, true, "Half the game's time."},
+            {"Quarter", nullptr, true, "A quarter of the game's time."},
+            {"None", nullptr, true, "Players are drawn exactly where the server last put them."},
+        };
+        int smoothing = static_cast<int>(state.positionSmoothing);
+        if (UiWidgets::RingChoice("positionSmoothing", "Position smoothing", kSmoothing, IM_ARRAYSIZE(kSmoothing), &smoothing, HintNote(help, "Less draws other players closer to where the server has them and where your shots land, and their movement looks less smooth.", UiWidgets::Tone::Neutral, "Stays as it is in every profile"))) {
+            state.positionSmoothing = static_cast<PerformanceProduct::Smoothing>(smoothing);
+        }
+        Option("Slower when out of sight", &boost.outOfSight, HintFps(help, "Drops animations, lighting, and effects for off-screen players down to 30 times a second.", g_estimate.OutOfSightShare()), OutOfSightStatus);
+        Option("Slower hidden body", &boost.ownHiddenBody, HintFps(help, "In first person, animates your own hidden third-person body once per screen refresh instead of every frame.", g_estimate.HiddenBodyShare()), HiddenBodyStatus);
+        ImGui::BeginDisabled(!HoldsAnimation(boost));
+        Option("Fewer size checks", &boost.reuseBounds, HintFps(help, "Measures how much room a character takes up only when its pose or facing changes, not on every frame. Works with the slower animation options above.", g_estimate.ReuseBoundsShare()));
+        ImGui::EndDisabled();
+        UiWidgets::EndRings();
+    }
+
+    void SceneOptionRings() {
+        auto& boost = PerformanceProduct::state.boost;
+        char help[256];
+        UiWidgets::BeginRings("Scene");
+        Option("Strip visual clutter", &boost.stripVisualClutter, HintFps(help, "Turns off camera effects, ragdolls, foliage sway, and extra shadows and lights left on at Low. Fog, foliage, and props stay.", g_estimate.ClutterShare()), ClutterStatus);
+        const char* prePassHelp = g_estimate.gpuBound ? HintNote(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", UiWidgets::Tone::Warning, "Best when CPU-bound (you look GPU-bound)") : HintFps(help, "Draws solid geometry once instead of twice per frame to cut render-thread CPU work.", g_estimate.DepthPrePassShare());
+        Option("Skip depth pre-pass", &boost.skipDepthPrePass, prePassHelp, DepthPrePassStatus);
+        Option("Slower map effects", &boost.ambientMapEffects, HintFps(help, "Slows decorative map particles to 15 Hz in matches while keeping champion abilities at full speed.", g_estimate.AmbientMapShare()), AmbientMapEffectsStatus);
+        Option("Faster decals", &boost.fasterDecals, HintNote(help, "Fits bullet marks and other decals to the surface they land on in less time. They look the same.", UiWidgets::Tone::Info, "Fewer hitches"), DecalWalkStatus);
+        UiWidgets::EndRings();
+    }
+
+    void MemoryOptionRings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
         char rarelyHelp[192];
         char smartHelp[192];
-        UiWidgets::BeginSection("Memory");
+        UiWidgets::BeginRings("Memory");
         const UiWidgets::Segment kCleanups[] = {
             {"Default", nullptr, true, "Runs the game's normal memory clean-up every 30 seconds."},
             {"Rarely", nullptr, true, UiWidgets::FormatTooltipNote(rarelyHelp, sizeof(rarelyHelp), "Stretches memory clean-up out to once every 5 minutes.", UiWidgets::Tone::Info, "Fewer stutters")},
@@ -1587,39 +1759,41 @@ namespace {
             PerformanceProduct::MemoryCleanup::Smart,
         };
         int cleanup = static_cast<int>(std::find(std::begin(kCleanupChoices), std::end(kCleanupChoices), boost.memoryCleanup) - std::begin(kCleanupChoices));
-        if (UiWidgets::SegmentedRow("memoryCleanup", "Clean-up", kCleanups, IM_ARRAYSIZE(kCleanups), &cleanup, HintNote(help, "Controls when unused memory is cleared so clean-up pauses stop hitting mid-fight.", UiWidgets::Tone::Info, "Fewer stutters"))) {
+        if (UiWidgets::RingChoice("memoryCleanup", "Clean-up", kCleanups, IM_ARRAYSIZE(kCleanups), &cleanup, HintNote(help, "Controls when unused memory is cleared so clean-up pauses stop hitting mid-fight.", UiWidgets::Tone::Info, "Fewer stutters"), StatusOf(boost.memoryCleanup != PerformanceProduct::MemoryCleanup::GameDefault, MemoryCleanupStatus))) {
             boost.memoryCleanup = kCleanupChoices[cleanup];
+            UseCustomProfile();
         }
-        SwitchRow("Shorter clean-up pauses", &boost.fasterCleanup, HintNote(help, "The game stops for a moment at each memory clean-up to check what is still in use. This shares that check between idle processor cores.", UiWidgets::Tone::Info, "Fewer stutters"));
-        SwitchRow("Faster memory requests", &boost.fastAllocator, HintFps(help, "Swaps the game and C runtime allocators for mimalloc (turn off if you hit crashes).", g_estimate.FastAllocatorShare()));
-        SwitchRow("Keep textures loaded", &boost.keepTexturesLoaded, HintNote(help, "Holds textures at full detail instead of reloading them as you move (needs a 4 GB graphics card).", UiWidgets::Tone::Warning, "The game uses about twice the memory"));
-        UiWidgets::EndSection();
+        Option("Shorter clean-up pauses", &boost.fasterCleanup, HintNote(help, "The game stops for a moment at each memory clean-up to check what is still in use. This shares that check between idle processor cores.", UiWidgets::Tone::Info, "Fewer stutters"), CleanupWalkStatus);
+        Option("Faster memory requests", &boost.fastAllocator, HintFps(help, "Swaps the game and C runtime allocators for mimalloc (turn off if you hit crashes).", g_estimate.FastAllocatorShare()), AllocatorStatus);
+        Option("Keep textures loaded", &boost.keepTexturesLoaded, HintNote(help, "Holds textures at full detail instead of reloading them as you move (needs a 4 GB graphics card).", UiWidgets::Tone::Warning, "The game uses about twice the memory"), TextureMemoryStatus);
+        UiWidgets::EndRings();
     }
 
-    void WindowsSettings() {
+    void GamePriorityStatus() {
+        SetStatus(UiWidgets::Tone::Success, "The game goes first when programs compete for the CPU");
+    }
+
+    void WindowsOptionRings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
-        UiWidgets::BeginSection("Windows");
-        static constexpr const char* kPriorities[] = {"Default", "Above normal", "High"};
-        int priority = static_cast<int>(boost.gamePriority);
-        if (UiWidgets::SegmentedRow("gamePriority", "Game priority", kPriorities, IM_ARRAYSIZE(kPriorities), &priority, HintNote(help, "Gives Paladins priority over background apps (High can stutter streams or Discord).", UiWidgets::Tone::Info, "Better 1% lows"))) {
-            boost.gamePriority = static_cast<PerformanceProduct::GamePriority>(priority);
-        }
+        UiWidgets::BeginRings("Windows");
+        static constexpr UiWidgets::Segment kPriorities[] = {{"Default"}, {"Above normal"}, {"High"}};
+        ChoiceOption("gamePriority", "Game priority", &boost.gamePriority, PerformanceProduct::GamePriority::Default, kPriorities, IM_ARRAYSIZE(kPriorities), HintNote(help, "Gives Paladins priority over background apps (High can stutter streams or Discord).", UiWidgets::Tone::Info, "Better 1% lows"), GamePriorityStatus);
         const char* bgSpeedHelp = g_estimate.hardware.hybridCpu ? HintNote(help, "Stops Windows from throttling the game onto slower efficiency cores when unfocused.", UiWidgets::Tone::Info, "Prevents hybrid-CPU slowdowns") : HintNote(help, "Stops Windows from throttling the game onto slower efficiency cores when unfocused.", UiWidgets::Tone::Neutral, "Only needed on hybrid Intel CPUs");
-        SwitchRow("Full speed in the background", &boost.fullSpeedInBackground, bgSpeedHelp);
-        SwitchRow("Priority game scheduling", &boost.gameScheduling, HintNote(help, "Registers game threads with Windows Game Mode and sets a 0.5 ms timer for smoother pacing.", UiWidgets::Tone::Info, "Better 1% lows"));
-        SwitchRow("Hold the CPU", &boost.holdProcessor, HintNote(help, "The game and the graphics driver step aside for other programs several times a frame, and Windows can then hold the game back for 20 ms or more. This keeps them running.", UiWidgets::Tone::Info, "Fewer hitches"));
-        SwitchRow("Usage checks in the background", &boost.backgroundUsageChecks, HintNote(help, "Moves the game's periodic CPU usage checks off the main thread.", UiWidgets::Tone::Info, "Fewer micro-stutters"));
-        SwitchRow("Fewer typing pop-up checks", &boost.fewerPopupChecks, HintFps(help, "Stops the game from polling Windows for typing pop-ups every single frame.", g_estimate.PopupChecksShare()));
-        SwitchRow("Fewer mouse messages while you aim", &boost.fewerMouseMessages, HintNote(help, "With no pointer on screen, the game takes the pointer's position from Windows 20 times a second instead of 250. Aim reads the mouse directly and stays the same.", UiWidgets::Tone::Info, "For mice that report very often"));
-        UiWidgets::EndSection();
+        Option("Full speed in the background", &boost.fullSpeedInBackground, bgSpeedHelp, FullSpeedStatus);
+        Option("Priority game scheduling", &boost.gameScheduling, HintNote(help, "Registers game threads with Windows Game Mode and sets a 0.5 ms timer for smoother pacing.", UiWidgets::Tone::Info, "Better 1% lows"), GameSchedulingStatus);
+        Option("Hold the CPU", &boost.holdProcessor, HintNote(help, "The game and the graphics driver step aside for other programs several times a frame, and Windows can then hold the game back for 20 ms or more. This keeps them running.", UiWidgets::Tone::Info, "Fewer hitches"), ProcessorHoldStatus);
+        Option("Usage checks in the background", &boost.backgroundUsageChecks, HintNote(help, "Moves the game's periodic CPU usage checks off the main thread.", UiWidgets::Tone::Info, "Fewer micro-stutters"), UsageChecksStatus);
+        Option("Fewer typing pop-up checks", &boost.fewerPopupChecks, HintFps(help, "Stops the game from polling Windows for typing pop-ups every single frame.", g_estimate.PopupChecksShare()), TypingPopupsStatus);
+        Option("Fewer mouse messages while you aim", &boost.fewerMouseMessages, HintNote(help, "With no pointer on screen, the game takes the pointer's position from Windows 20 times a second instead of 250. Aim reads the mouse directly and stays the same.", UiWidgets::Tone::Info, "For mice that report very often"), MouseMessagesStatus);
+        UiWidgets::EndRings();
     }
 
     using PerformanceProduct::MaxFrameRateLimit;
     using PerformanceProduct::MinFrameRateLimit;
 
-    // The slider is logarithmic from the lowest to the highest limit, holds
-    // the highest limit for a short stretch, and its right end is no limit.
+    // The amount is logarithmic from the lowest to the highest limit, holds
+    // the highest limit for a short stretch, and its end is no limit.
     constexpr float kHighestLimitPosition = 0.98f;
 
     float FrameRateLimitToPosition(const float frameRate) {
@@ -1642,73 +1816,87 @@ namespace {
         }
     }
 
-    void FrameRateLimitRow(const char* strId, const char* label, float& frameRate, const char* help = nullptr) {
+    void FrameRateLimit(const char* strId, const char* label, float& frameRate, const char* help) {
         float position = FrameRateLimitToPosition(frameRate);
-        if (SliderRow(strId, label, &position, 0.0f, 1.0f, WriteFrameRateLimitText, help)) frameRate = PositionToFrameRateLimit(position);
+        if (UiWidgets::RingAmount(strId, label, &position, 0.0f, 1.0f, WriteFrameRateLimitText, help)) frameRate = PositionToFrameRateLimit(position);
     }
 
     // Apart from the profiles, since no profile changes the limits.
-    void FrameRateLimitSettings() {
+    void FrameRateLimitRings() {
         auto& state = PerformanceProduct::state;
         char help[256];
-        UiWidgets::BeginSection("Frame rate limit", HintNote(help, "Caps your FPS separately from the game's setting for steadier pacing and lower temperatures.", UiWidgets::Tone::Neutral, "Steadier frame times"));
-        FrameRateLimitRow("menuFrameRateLimit", "Outside matches", state.menuFrameRateLimit, "Caps FPS in menus, lobbies, and champion select so your PC stays quiet between games.");
-        FrameRateLimitRow("matchFrameRateLimit", "In matches", state.matchFrameRateLimit, "Caps FPS during matches for consistent frame pacing and lower input delay when GPU-bound.");
-        FrameRateLimitRow("backgroundFrameRateLimit", "In the background", state.backgroundFrameRateLimit, "Caps FPS while another window is in front, so the game leaves your processor and graphics card to it.");
-        UiWidgets::EndSection();
+        UiWidgets::BeginRings("Frame rate limit", HintNote(help, "Caps your FPS separately from the game's setting for steadier pacing and lower temperatures. No profile changes it.", UiWidgets::Tone::Neutral, "Steadier frame times"));
+        FrameRateLimit("menuFrameRateLimit", "Outside matches", state.menuFrameRateLimit, "Caps FPS in menus, lobbies, and champion select so your PC stays quiet between games.");
+        FrameRateLimit("matchFrameRateLimit", "In matches", state.matchFrameRateLimit, "Caps FPS during matches for consistent frame pacing and lower input delay when GPU-bound.");
+        FrameRateLimit("backgroundFrameRateLimit", "In the background", state.backgroundFrameRateLimit, "Caps FPS while another window is in front, so the game leaves your processor and graphics card to it.");
+        UiWidgets::EndRings();
     }
 
-    // Apart from the profiles, since it changes where players are drawn and
-    // not how fast the game runs.
-    void OtherPlayerSettings() {
-        auto& state = PerformanceProduct::state;
-        static constexpr UiWidgets::Segment kSmoothing[] = {
-            {"Game", nullptr, true, "The game slides players to each new position over an eighth of a second."},
-            {"Half", nullptr, true, "Half the game's time."},
-            {"Quarter", nullptr, true, "A quarter of the game's time."},
-            {"None", nullptr, true, "Players are drawn exactly where the server last put them."},
-        };
-        UiWidgets::BeginSection("Other players");
-        int smoothing = static_cast<int>(state.positionSmoothing);
-        if (UiWidgets::SegmentedRow("positionSmoothing", "Position smoothing", kSmoothing, IM_ARRAYSIZE(kSmoothing), &smoothing, "Less draws other players closer to where the server has them and where your shots land, and their movement looks less smooth.")) {
-            state.positionSmoothing = static_cast<PerformanceProduct::Smoothing>(smoothing);
-        }
-        UiWidgets::EndSection();
-    }
-
-    void DisplaySettings() {
+    void DisplayOptionRings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
-        UiWidgets::BeginSection("Display");
-        SwitchRow("Modern display mode", &boost.flipPresentation, HintNote(help, "Shows each frame as soon as it is drawn instead of queuing frames, on DirectX 11 (applies after restart).", UiWidgets::Tone::Info, "Lower input delay"));
-        SwitchRow("Low latency mode", &boost.lowLatency, HintNote(help, "Waits right before reading your mouse and keyboard instead of right before showing a frame.", UiWidgets::Tone::Info, "Lower input delay"));
-        UiWidgets::EndSection();
+        UiWidgets::BeginRings("Display");
+        Option("Modern display mode", &boost.flipPresentation, HintNote(help, "Shows each frame as soon as it is drawn instead of queuing frames, on DirectX 11 (applies after restart).", UiWidgets::Tone::Info, "Lower input delay"));
+        Option("Low latency mode", &boost.lowLatency, HintNote(help, "Waits right before reading your mouse and keyboard instead of right before showing a frame.", UiWidgets::Tone::Info, "Lower input delay"), LowLatencyStatus);
+        UiWidgets::EndRings();
     }
 
-    // Processor, memory, Windows, and display options take the left column
-    // and the game's options the right one, like the lists under a profile.
-    // A narrow page stacks them, since a column must fit a row's label and
-    // its widest segmented control.
-    void CustomSettings() {
-        UiWidgets::BeginColumns("customColumns", 2, ImGui::GetFontSize() * 30.0f);
-        CoreSettings();
-        MemorySettings();
-        WindowsSettings();
-        DisplaySettings();
-        UiWidgets::NextColumn();
-        RateSettings();
-        EngineSettings();
+    // The options in as many columns as fit, each group whole. `column` is
+    // where a group stands on a page of one, two, three, or four columns.
+    struct OptionGroup {
+        void (*draw)();
+        int column[4];
+    };
+
+    void OptionColumns() {
+        static constexpr OptionGroup kGroups[] = {
+            {EngineOptionRings, {0, 0, 0, 0}}, {CoreOptionRings, {0, 0, 0, 1}}, {MemoryOptionRings, {0, 0, 1, 1}}, {DisplayOptionRings, {0, 0, 1, 1}}, {WindowsOptionRings, {0, 1, 1, 2}}, {HudOptionRings, {0, 1, 1, 2}}, {FrameRateLimitRings, {0, 1, 2, 2}}, {CharacterOptionRings, {0, 1, 2, 3}}, {SceneOptionRings, {0, 1, 2, 3}},
+        };
+        // Wide enough for the longest name.
+        const float narrowest = ImGui::GetFontSize() * 20.0f;
+        const int count = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / narrowest), 1, 4);
+        UiWidgets::BeginColumns("options", count, 0.0f);
+        int column = 0;
+        for (const OptionGroup& group : kGroups) {
+            if (group.column[count - 1] != column) {
+                column = group.column[count - 1];
+                UiWidgets::NextColumn();
+            }
+            group.draw();
+        }
         UiWidgets::EndColumns();
     }
 
-    void FindingRow(const SystemCheck::Finding& finding) {
-        constexpr const char* kOpen = "Open settings";
-        const bool opens = finding.page != SystemCheck::SettingsPage::None;
+    // A fact about the PC: its name, and what was read beside it.
+    void PcFact(const char* label, const std::string& value, const std::string& detail = {}) {
+        if (value.empty()) return;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float fontSize = ImGui::GetFontSize();
+        ImGui::GetWindowDrawList()->AddText(at, ImGui::GetColorU32(Palette::TextMuted), label);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + fontSize * 7.5f, at.y));
+        ImGui::TextUnformatted(value.c_str());
+        if (!detail.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) UiWidgets::Tooltip(detail.c_str());
+    }
+
+    void Finding(const SystemCheck::Finding& finding) {
         const UiWidgets::Tone tone = finding.severity == SystemCheck::Severity::Problem ? UiWidgets::Tone::Warning : UiWidgets::Tone::Info;
         ImGui::PushID(finding.title.c_str());
-        UiWidgets::BeginRow(finding.title.c_str(), finding.help.empty() ? nullptr : finding.help.c_str(), opens ? UiWidgets::ButtonWidth(kOpen) : 0.0f, 0.0f, UiWidgets::ToneColor(tone), finding.detail.empty() ? nullptr : finding.detail.c_str());
-        if (opens && UiWidgets::Button(kOpen)) SystemCheck::Open(finding.page);
-        UiWidgets::EndRow();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float fontSize = ImGui::GetFontSize();
+        const float indent = std::round(fontSize * 1.1f);
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + fontSize * 0.3f, at.y + std::round(fontSize * 0.55f)), fontSize * 0.25f, ImGui::GetColorU32(UiWidgets::ToneColor(tone)), 16);
+        ImGui::Indent(indent);
+        ImGui::TextUnformatted(finding.title.c_str());
+        if (!finding.help.empty()) {
+            ImGui::SameLine();
+            UiWidgets::HelpMarker(finding.help.c_str());
+        }
+        if (finding.page != SystemCheck::SettingsPage::None) {
+            ImGui::SameLine();
+            if (UiWidgets::SmallButton("Open settings")) SystemCheck::Open(finding.page);
+        }
+        if (!finding.detail.empty()) UiWidgets::Caption(finding.detail.c_str());
+        ImGui::Unindent(indent);
         ImGui::PopID();
     }
 
@@ -1716,60 +1904,46 @@ namespace {
     bool LiveFindings() {
         const auto& snapshot = PerformanceMonitor::GetSnapshot();
         if (!snapshot.matchActive || snapshot.presentSyncInterval == 0) return false;
-        FindingRow({SystemCheck::Severity::Tip, "V-Sync is on", "FPS stays at the refresh rate.", "Turn V-Sync off in the game's video settings for more FPS and less delay.", SystemCheck::SettingsPage::None});
+        Finding({SystemCheck::Severity::Tip, "V-Sync is on", "FPS stays at the refresh rate.", "Turn V-Sync off in the game's video settings for more FPS and less delay.", SystemCheck::SettingsPage::None});
         return true;
     }
 
     // The check runs once per session on a worker; Check again repeats it.
-    void YourPcSettings() {
+    void YourPc() {
         const std::shared_ptr<const SystemCheck::Report> report = SystemCheck::Latest();
-        UiWidgets::BeginSection("Your PC", "Read from this PC and its Windows settings.");
+        UiWidgets::BeginColumns("pc", 2, ImGui::GetFontSize() * 24.0f);
+        UiWidgets::SectionHeader("Your PC", "Read from this PC and its Windows settings.");
         if (!report) {
             UiWidgets::StatusLine(UiWidgets::Tone::Neutral, "Checking this PC", nullptr, true);
-            UiWidgets::EndSection();
+            UiWidgets::EndColumns();
             return;
         }
-        UiWidgets::ValueRow("Processor", report->processor.c_str(), report->processorDetail.empty() ? nullptr : report->processorDetail.c_str());
-        UiWidgets::ValueRow("Memory", report->memory.c_str());
-        UiWidgets::ValueRow("Graphics card", report->graphics.c_str());
-        if (!report->display.empty()) UiWidgets::ValueRow("Display", report->display.c_str());
-        if (!report->displayDelay.empty()) UiWidgets::ValueRow("Display delay", report->displayDelay.c_str(), "From a finished frame to the screen");
-        UiWidgets::EndSection();
+        PcFact("Processor", report->processor, report->processorDetail);
+        PcFact("Memory", report->memory);
+        PcFact("Graphics card", report->graphics);
+        PcFact("Display", report->display);
+        PcFact("Display delay", report->displayDelay, "From a finished frame to the screen");
+        UiWidgets::NextColumn();
 
-        UiWidgets::BeginSection("Suggestions");
+        UiWidgets::SectionHeader("Suggestions");
         for (const SystemCheck::Finding& finding : report->findings)
-            FindingRow(finding);
+            Finding(finding);
         const bool liveFinding = LiveFindings();
         if (report->findings.empty() && !liveFinding) UiWidgets::StatusLine(UiWidgets::Tone::Success, "Nothing to change on this PC");
         if (SystemCheck::Running()) {
             UiWidgets::StatusLine(UiWidgets::Tone::Neutral, "Checking again", nullptr, true);
-        } else if (UiWidgets::ActionRow("Check again", nullptr, UiWidgets::ButtonKind::Secondary)) {
+        } else if (UiWidgets::SmallButton("Check again")) {
             SystemCheck::Latest(true);
         }
-        UiWidgets::EndSection();
+        UiWidgets::EndColumns();
     }
 
-    // The profile comes first with what it changes or, under Custom, its
-    // options right below; the settings no profile touches follow.
+    // The profiles, then every option as the profile sets it.
     void RenderBoostView() {
         RefreshBoostEstimate();
-        ProfileTiles();
-        switch (PerformanceProduct::state.boostProfile) {
-            case PerformanceProduct::BoostProfile::Off:
-                break;
-            case PerformanceProduct::BoostProfile::Custom:
-                CustomSettings();
-                break;
-            default:
-                ProfileChanges();
-                break;
-        }
-        UiWidgets::BeginColumns("boostColumns", 2, ImGui::GetFontSize() * 24.0f);
-        FrameRateLimitSettings();
-        OtherPlayerSettings();
-        UiWidgets::NextColumn();
-        YourPcSettings();
-        UiWidgets::EndColumns();
+        ProfileDials();
+        OptionColumns();
+        YourPc();
     }
 
     enum View {
@@ -1785,7 +1959,7 @@ namespace {
         static float reveal = 1.0f;
 
         static constexpr const char* kViews[] = {"Panel", "Boost", "History"};
-        UiWidgets::PageHeader("Performance", "Stats and smoother play.", kViews, IM_ARRAYSIZE(kViews), &view);
+        UiWidgets::ViewHeader("Performance", kViews, IM_ARRAYSIZE(kViews), &view);
 
         // A new view fades in; the header picks where it scrolls to.
         if (shownView != view) {
@@ -1815,7 +1989,7 @@ namespace PerformanceUi {
         ImGui::PushID("Performance");
         const bool closeMenu = RenderSection();
         ImGui::PopID();
-        return ProductExtension::Rendered | (closeMenu ? ProductExtension::CloseMenu : 0);
+        return ProductExtension::Rendered | ProductExtension::WidePage | (closeMenu ? ProductExtension::CloseMenu : 0);
     }
 
     void __cdecl RenderOverlay(ImGuiContext* context, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* userData, bool) {

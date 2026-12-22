@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include "ext/imgui/imgui.h"
 #include "Features/MatchHistory.h"
 #include "src/Game/MapNames.h"
+#include "src/Overlay/ChampionPortraits.h"
 #include "src/Overlay/OverlayMenuTheme.h"
 #include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiFeedback.h"
@@ -58,8 +60,9 @@ namespace {
         return ScaleAlpha(color, ImGui::GetStyle().Alpha);
     }
 
+    // The accent as the rings have it, without the style's alpha.
     ImU32 Accent() {
-        return UiWidgets::ToneColor(Tone::Accent);
+        return ImGui::ColorConvertFloat4ToU32(ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
     }
 
     float SmallFontSize() {
@@ -167,23 +170,18 @@ namespace {
     // What the graph and the list compare the matches by, in the order of
     // HistoryMetric.
     struct Metric {
-        const char* tab;
-        const char* title;
+        const char* name;
         double (*value)(const Record&);
         // How the number is written, or null for a grouped whole number.
         const char* number;
         const char* unit;
-        // The graph's scale carries the unit where the title does not name it.
+        // The graph's scale carries the unit where the name does not say it.
         bool unitOnScale;
     };
 
     constexpr Metric kMetrics[] = {
-        {"FPS", "FPS of each match", [](const Record& r) { return r.averageFps; }, nullptr, "FPS", false},
-        {"Worst frame", "Worst frame of each match", [](const Record& r) { return r.worstFrameMs; }, nullptr, "ms", true},
-        {"Hitches", "Hitches a minute in each match", HitchesPerMinute, "%.1f", "a minute", false},
-        {"Stability", "Stability of each match", [](const Record& r) { return r.stabilityPercent; }, nullptr, "%", true},
-        {"Ping", "Average ping of each match", [](const Record& r) { return r.averagePingMs; }, nullptr, "ms", true},
-        {"Memory", "Peak memory of each match", [](const Record& r) { return r.peakMemoryMb / 1024.0; }, "%.1f", "GB", true},
+        {"FPS", [](const Record& r) { return r.averageFps; }, nullptr, "FPS", false},          {"Worst frame", [](const Record& r) { return r.worstFrameMs; }, nullptr, "ms", true}, {"Hitches a minute", HitchesPerMinute, "%.1f", "a minute", false},
+        {"Stability", [](const Record& r) { return r.stabilityPercent; }, nullptr, "%", true}, {"Ping", [](const Record& r) { return r.averagePingMs; }, nullptr, "ms", true},       {"Memory", [](const Record& r) { return r.peakMemoryMb / 1024.0; }, "%.1f", "GB", true},
     };
 
     const Metric& ShownMetric() {
@@ -257,29 +255,26 @@ namespace {
     }
 
     // The choice of what to compare on the left and of how many matches on
-    // the right.
+    // the right, or under it where they do not fit side by side.
     void GraphChoices(const std::size_t total) {
         PerformanceProduct::State& state = PerformanceProduct::state;
-        UiWidgets::Segment metrics[IM_ARRAYSIZE(kMetrics)];
+        const char* metrics[IM_ARRAYSIZE(kMetrics)];
         for (int i = 0; i < IM_ARRAYSIZE(kMetrics); ++i)
-            metrics[i].label = kMetrics[i].tab;
-        static constexpr UiWidgets::Segment kRanges[] = {{"Last 30"}, {"Last 100"}, {"All"}};
+            metrics[i] = kMetrics[i].name;
+        static constexpr const char* kRanges[] = {"Last 30", "Last 100", "All"};
 
         const float available = ImGui::GetContentRegionAvail().x;
-        const float gap = ImGui::GetFontSize();
-        const bool ranged = total > 30;
-        const float rangeWidth = ranged ? UiWidgets::SegmentedWidth(kRanges, IM_ARRAYSIZE(kRanges)) : 0.0f;
-        const float metricWidth = UiWidgets::SegmentedWidth(metrics, IM_ARRAYSIZE(metrics));
-        const float beside = available - (ranged ? rangeWidth + gap : 0.0f);
-
         const float left = ImGui::GetCursorPosX();
         int metric = static_cast<int>(state.historyMetric);
-        if (UiWidgets::Segmented("historyMetric", metrics, IM_ARRAYSIZE(metrics), &metric, std::min(metricWidth, beside))) state.historyMetric = static_cast<HistoryMetric>(metric);
-        if (!ranged) return;
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(left + available - rangeWidth);
+        if (UiWidgets::RingWords("historyMetric", metrics, IM_ARRAYSIZE(metrics), &metric)) state.historyMetric = static_cast<HistoryMetric>(metric);
+        if (total <= 30) return;
+        const float rangeWidth = UiWidgets::RingWordsWidth(kRanges, IM_ARRAYSIZE(kRanges));
+        if (UiWidgets::RingWordsWidth(metrics, IM_ARRAYSIZE(metrics)) + ImGui::GetFontSize() * 2.0f + rangeWidth <= available) {
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(left + available - rangeWidth);
+        }
         int range = static_cast<int>(state.historyRange);
-        if (UiWidgets::Segmented("historyRange", kRanges, IM_ARRAYSIZE(kRanges), &range, rangeWidth)) state.historyRange = static_cast<HistoryRange>(range);
+        if (UiWidgets::RingWords("historyRange", kRanges, IM_ARRAYSIZE(kRanges), &range)) state.historyRange = static_cast<HistoryRange>(range);
     }
 
     void GraphTooltip(const Record& r, const Metric& metric, const bool fps) {
@@ -293,7 +288,7 @@ namespace {
             ImGui::Text("1%% low %s", Grouped(r.onePercentLow).c_str());
             ImGui::Text("0.1%% low %s", Grouped(r.pointOnePercentLow).c_str());
         } else {
-            ImGui::Text("%s %s", metric.tab, MetricText(metric, metric.value(r)).c_str());
+            ImGui::Text("%s %s", metric.name, metric.unitOnScale ? MetricText(metric, metric.value(r)).c_str() : MetricNumber(metric, metric.value(r)).c_str());
         }
         UiWidgets::EndTooltip();
     }
@@ -412,94 +407,90 @@ namespace {
     void MatchGraph(const std::vector<Record>& matches, const std::size_t selected) {
         const Metric& metric = ShownMetric();
         const bool fps = PerformanceProduct::state.historyMetric == HistoryMetric::Fps;
-        UiWidgets::SectionHeader(metric.title);
-        if (UiWidgets::BeginCard("historyGraph")) {
-            GraphChoices(matches.size());
-            ImGui::Spacing();
+        GraphChoices(matches.size());
+        ImGui::Spacing();
 
-            MatchColumns columns;
-            ShownStretch(matches.size(), selected, columns.first, columns.count);
-            double ceiling = 0.0;
-            for (std::size_t i = 0; i < columns.count; ++i)
-                ceiling = std::max(ceiling, metric.value(matches[columns.first + i]));
-            ceiling = PerformanceProduct::state.historyMetric == HistoryMetric::Stability ? 100.0 : ceiling > 0.0 ? ceiling * 1.08 : 1.0;
+        MatchColumns columns;
+        ShownStretch(matches.size(), selected, columns.first, columns.count);
+        double ceiling = 0.0;
+        for (std::size_t i = 0; i < columns.count; ++i)
+            ceiling = std::max(ceiling, metric.value(matches[columns.first + i]));
+        ceiling = PerformanceProduct::state.historyMetric == HistoryMetric::Stability ? 100.0 : ceiling > 0.0 ? ceiling * 1.08 : 1.0;
 
-            const float font = ImGui::GetFontSize();
-            const float smallSize = SmallFontSize();
-            const double gridStep = NiceStep(ceiling, 3);
-            const auto scaleText = [&](const double value) { return metric.unitOnScale ? MetricText(metric, value) : MetricNumber(metric, value); };
-            float scaleWidth = 0.0f;
-            for (double value = gridStep; value < ceiling; value += gridStep)
-                scaleWidth = std::max(scaleWidth, TextWidth(scaleText(value).c_str(), false, smallSize));
-            scaleWidth = std::round(scaleWidth + 8.0f);
+        const float font = ImGui::GetFontSize();
+        const float smallSize = SmallFontSize();
+        const double gridStep = NiceStep(ceiling, 3);
+        const auto scaleText = [&](const double value) { return metric.unitOnScale ? MetricText(metric, value) : MetricNumber(metric, value); };
+        float scaleWidth = 0.0f;
+        for (double value = gridStep; value < ceiling; value += gridStep)
+            scaleWidth = std::max(scaleWidth, TextWidth(scaleText(value).c_str(), false, smallSize));
+        scaleWidth = std::round(scaleWidth + 8.0f);
 
-            const ShownProfiles profiles = ProfilesOn(matches, columns);
-            const float plotHeight = std::round(font * 9.0f);
-            const float stripGap = profiles.mixed ? 5.0f : 0.0f;
-            const float stripHeight = profiles.mixed ? 6.0f : 0.0f;
-            const float datesHeight = smallSize + 6.0f;
-            const float width = std::max(scaleWidth + 1.0f, ImGui::GetContentRegionAvail().x);
-            const ImVec2 origin = ImGui::GetCursorScreenPos();
-            const bool clicked = ImGui::InvisibleButton("##graph", ImVec2(width, plotHeight + stripGap + stripHeight + datesHeight));
-            const float plotRight = origin.x + width;
-            const float plotBottom = origin.y + plotHeight;
-            columns.left = origin.x + scaleWidth;
-            // A few matches keep bars of a sensible width at the left.
-            columns.step = std::min((plotRight - columns.left) / static_cast<float>(columns.count), std::round(font * 2.6f));
-            const int hovered = ImGui::IsItemHovered() ? columns.At(ImGui::GetMousePos().x) : -1;
-            if (hovered >= 0) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                g_nextHoveredMatch = matches[columns.first + static_cast<std::size_t>(hovered)].finishedAt;
-            }
-            if (clicked && hovered >= 0) {
-                g_selectedMatch = g_nextHoveredMatch;
-                g_scrollListToSelected = true;
-                UiFeedback::Play(UiFeedback::Sound::Click);
-            }
-
-            ImDrawList* draw = ImGui::GetWindowDrawList();
-            const auto yOf = [&](const double value) { return plotBottom - static_cast<float>(std::clamp(value / ceiling, 0.0, 1.0)) * (plotBottom - origin.y); };
-            for (double value = gridStep; value < ceiling; value += gridStep) {
-                const float y = yOf(value);
-                draw->AddLine(ImVec2(columns.left, y), ImVec2(plotRight, y), Faded(Palette::Divider), 1.0f);
-                const std::string label = scaleText(value);
-                TextAt(draw, ImVec2(columns.left - 6.0f - TextWidth(label.c_str(), false, smallSize), y - smallSize * 0.5f), label.c_str(), Palette::TextFaint, false, smallSize);
-            }
-            draw->AddLine(ImVec2(columns.left, plotBottom), ImVec2(plotRight, plotBottom), Faded(Palette::Border), 1.0f);
-
-            const float gap = columns.step >= 8.0f ? 2.0f : columns.step >= 4.0f ? 1.0f : 0.0f;
-            for (std::size_t i = 0; i < columns.count; ++i) {
-                const Record& r = matches[columns.first + i];
-                const bool chosen = columns.first + i == selected;
-                const bool lit = static_cast<int>(i) == hovered || g_hoveredMatch == r.finishedAt;
-                const float x0 = columns.Left(i) + gap * 0.5f;
-                const float x1 = std::max(x0 + 1.0f, columns.Left(i + 1) - gap * 0.5f);
-                // A band the height of the graph finds the chosen match where the bars are thin or short.
-                if (chosen) {
-                    const float middle = (x0 + x1) * 0.5f;
-                    const float half = std::max(columns.step * 0.5f, 2.0f);
-                    draw->AddRectFilled(ImVec2(middle - half, origin.y), ImVec2(middle + half, plotBottom), Faded(WithAlpha(Accent(), 34)));
-                } else if (lit) {
-                    draw->AddRectFilled(ImVec2(columns.Left(i), origin.y), ImVec2(columns.Left(i + 1), plotBottom), Faded(WithAlpha(Palette::Text, 12)));
-                }
-                const float top = std::min(yOf(metric.value(r)), plotBottom - 1.0f);
-                draw->AddRectFilled(ImVec2(x0, top), ImVec2(x1, plotBottom), Faded(chosen ? Accent() : lit ? Palette::TextFaint : Palette::Raised), std::min(3.0f, (x1 - x0) * 0.5f), ImDrawFlags_RoundCornersTop);
-                if (fps) {
-                    const float low = yOf(r.onePercentLow);
-                    const float lowest = yOf(r.pointOnePercentLow);
-                    draw->AddRectFilled(ImVec2(x0, low - 1.0f), ImVec2(x1, low + 1.0f), Faded(chosen ? Palette::OnAccent : Palette::Text));
-                    draw->AddRectFilled(ImVec2(x0, lowest - 1.0f), ImVec2(x1, lowest + 1.0f), Faded(chosen ? WithAlpha(Palette::OnAccent, 150) : Palette::TextMuted));
-                }
-                if (!profiles.mixed) continue;
-                const float stripTop = plotBottom + stripGap;
-                draw->AddRectFilled(ImVec2(x0, stripTop), ImVec2(x1, stripTop + stripHeight), Faded(ProfileColor(r.boostProfile)), 1.0f);
-            }
-            GraphDates(draw, matches, columns, plotBottom + 1.0f, plotBottom + stripGap + stripHeight + 4.0f);
-            if (hovered >= 0) GraphTooltip(matches[columns.first + static_cast<std::size_t>(hovered)], metric, fps);
-
-            GraphKey(profiles, fps);
+        const ShownProfiles profiles = ProfilesOn(matches, columns);
+        const float plotHeight = std::round(font * 7.5f);
+        const float stripGap = profiles.mixed ? 5.0f : 0.0f;
+        const float stripHeight = profiles.mixed ? 6.0f : 0.0f;
+        const float datesHeight = smallSize + 6.0f;
+        const float width = std::max(scaleWidth + 1.0f, ImGui::GetContentRegionAvail().x);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const bool clicked = ImGui::InvisibleButton("##graph", ImVec2(width, plotHeight + stripGap + stripHeight + datesHeight));
+        const float plotRight = origin.x + width;
+        const float plotBottom = origin.y + plotHeight;
+        columns.left = origin.x + scaleWidth;
+        // A few matches keep bars of a sensible width at the left.
+        columns.step = std::min((plotRight - columns.left) / static_cast<float>(columns.count), std::round(font * 3.6f));
+        const int hovered = ImGui::IsItemHovered() ? columns.At(ImGui::GetMousePos().x) : -1;
+        if (hovered >= 0) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            g_nextHoveredMatch = matches[columns.first + static_cast<std::size_t>(hovered)].finishedAt;
         }
-        UiWidgets::EndCard();
+        if (clicked && hovered >= 0) {
+            g_selectedMatch = g_nextHoveredMatch;
+            g_scrollListToSelected = true;
+            UiFeedback::Play(UiFeedback::Sound::Click);
+        }
+
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const auto yOf = [&](const double value) { return plotBottom - static_cast<float>(std::clamp(value / ceiling, 0.0, 1.0)) * (plotBottom - origin.y); };
+        for (double value = gridStep; value < ceiling; value += gridStep) {
+            const float y = yOf(value);
+            draw->AddLine(ImVec2(columns.left, y), ImVec2(plotRight, y), Faded(Palette::Divider), 1.0f);
+            const std::string label = scaleText(value);
+            TextAt(draw, ImVec2(columns.left - 6.0f - TextWidth(label.c_str(), false, smallSize), y - smallSize * 0.5f), label.c_str(), Palette::TextFaint, false, smallSize);
+        }
+        draw->AddLine(ImVec2(columns.left, plotBottom), ImVec2(plotRight, plotBottom), Faded(Palette::Border), 1.0f);
+
+        const float gap = columns.step >= 8.0f ? 2.0f : columns.step >= 4.0f ? 1.0f : 0.0f;
+        for (std::size_t i = 0; i < columns.count; ++i) {
+            const Record& r = matches[columns.first + i];
+            const bool chosen = columns.first + i == selected;
+            const bool lit = static_cast<int>(i) == hovered || g_hoveredMatch == r.finishedAt;
+            const float x0 = columns.Left(i) + gap * 0.5f;
+            const float x1 = std::max(x0 + 1.0f, columns.Left(i + 1) - gap * 0.5f);
+            // A band the height of the graph finds the chosen match where the bars are thin or short.
+            if (chosen) {
+                const float middle = (x0 + x1) * 0.5f;
+                const float half = std::max(columns.step * 0.5f, 2.0f);
+                draw->AddRectFilled(ImVec2(middle - half, origin.y), ImVec2(middle + half, plotBottom), Faded(WithAlpha(Accent(), 34)));
+            } else if (lit) {
+                draw->AddRectFilled(ImVec2(columns.Left(i), origin.y), ImVec2(columns.Left(i + 1), plotBottom), Faded(WithAlpha(Palette::Text, 12)));
+            }
+            const float top = std::min(yOf(metric.value(r)), plotBottom - 1.0f);
+            draw->AddRectFilled(ImVec2(x0, top), ImVec2(x1, plotBottom), Faded(chosen ? Accent() : lit ? Palette::TextFaint : Palette::Raised), std::min(3.0f, (x1 - x0) * 0.5f), ImDrawFlags_RoundCornersTop);
+            if (fps) {
+                const float low = yOf(r.onePercentLow);
+                const float lowest = yOf(r.pointOnePercentLow);
+                draw->AddRectFilled(ImVec2(x0, low - 1.0f), ImVec2(x1, low + 1.0f), Faded(chosen ? Palette::OnAccent : Palette::Text));
+                draw->AddRectFilled(ImVec2(x0, lowest - 1.0f), ImVec2(x1, lowest + 1.0f), Faded(chosen ? WithAlpha(Palette::OnAccent, 150) : Palette::TextMuted));
+            }
+            if (!profiles.mixed) continue;
+            const float stripTop = plotBottom + stripGap;
+            draw->AddRectFilled(ImVec2(x0, stripTop), ImVec2(x1, stripTop + stripHeight), Faded(ProfileColor(r.boostProfile)), 1.0f);
+        }
+        GraphDates(draw, matches, columns, plotBottom + 1.0f, plotBottom + stripGap + stripHeight + 4.0f);
+        if (hovered >= 0) GraphTooltip(matches[columns.first + static_cast<std::size_t>(hovered)], metric, fps);
+
+        GraphKey(profiles, fps);
     }
 
     // ---- The list of matches ---------------------------------------------
@@ -548,11 +539,29 @@ namespace {
         return Date(unix, local.tm_year == thisYear ? "%a %d %b" : "%a %d %b %Y");
     }
 
-    // Each match as a row with its time, champion, map, and the figure the
-    // graph compares. Only the rows in view are drawn.
+    // Rows of the list light up this far past their content on both sides.
+    constexpr float kRowInset = 8.0f;
+
+    // The champion's square picture, or an empty square while it loads and
+    // for a champion the game has none of.
+    void DrawPortrait(ImDrawList* draw, const ImVec2 minimum, const float size, const Record& r) {
+        constexpr float rounding = 5.0f;
+        const ImVec2 maximum(minimum.x + size, minimum.y + size);
+        const ImTextureID picture = ChampionPortraits::Get(r.champion);
+        if (picture == ImTextureID_Invalid) {
+            draw->AddRectFilled(minimum, maximum, Faded(Palette::Fill), rounding);
+        } else {
+            draw->AddImageRounded(picture, minimum, maximum, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), Faded(IM_COL32_WHITE), rounding);
+        }
+    }
+
+    // Each match as a row with its champion and map, the figure the graph
+    // compares, and its time. Only the rows in view are drawn.
     void MatchList(const std::vector<Record>& matches, const std::size_t selected, const ImVec2 size) {
         UiWidgets::PrepareSmoothScroll("historyList");
-        const bool open = UiWidgets::BeginCard("historyList", size, 0, ImGuiWindowFlags_NoScrollbar);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kRowInset, 0.0f));
+        const bool open = ImGui::BeginChild("historyList", size, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
+        ImGui::PopStyleVar();
         UiWidgets::FinishSmoothScroll();
         if (open) {
             const Metric& metric = ShownMetric();
@@ -561,8 +570,7 @@ namespace {
             const float smallSize = SmallFontSize();
             const float rowHeight = std::round(font * 2.7f);
             const float headingHeight = std::round(font * 1.9f);
-            // Rows light up a little past the text on both sides.
-            constexpr float inset = 8.0f;
+            const float portrait = std::round(font * 1.95f);
             const ImVec2 origin = ImGui::GetCursorScreenPos();
             const float width = ImGui::GetContentRegionAvail().x;
             const float viewTop = ImGui::GetWindowPos().y;
@@ -580,7 +588,6 @@ namespace {
 
             std::tm now{};
             const int thisYear = LocalTime(static_cast<std::int64_t>(std::time(nullptr)), now) ? now.tm_year : 0;
-            const float timeWidth = TextWidth("00:00", false, smallSize) + std::round(font * 0.75f);
             const float unitWidth = TextWidth(metric.unit, false, smallSize);
             const float lineTop = std::round((rowHeight - (font + 2.0f + smallSize)) * 0.5f);
             ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -595,9 +602,9 @@ namespace {
                 }
 
                 const Record& r = matches[static_cast<std::size_t>(item.match)];
-                ImGui::SetCursorScreenPos(ImVec2(origin.x - inset, y));
+                ImGui::SetCursorScreenPos(ImVec2(origin.x - kRowInset, y));
                 ImGui::PushID(item.match);
-                const bool clicked = ImGui::InvisibleButton("##match", ImVec2(width + inset * 2.0f, rowHeight));
+                const bool clicked = ImGui::InvisibleButton("##match", ImVec2(width + kRowInset * 2.0f, rowHeight));
                 ImGui::PopID();
                 const bool hovered = ImGui::IsItemHovered();
                 if (ImGui::IsItemActivated()) UiFeedback::Play(UiFeedback::Sound::Click);
@@ -608,24 +615,27 @@ namespace {
                 if (clicked) g_selectedMatch = r.finishedAt;
 
                 const bool chosen = item.match == static_cast<int>(selected);
-                if (chosen || hovered || g_hoveredMatch == r.finishedAt) draw->AddRectFilled(ImVec2(origin.x - inset, y + 1.0f), ImVec2(origin.x + width + inset, y + rowHeight - 1.0f), Faded(chosen ? Palette::Fill : Palette::BoxHover), OverlayMenuTheme::Metrics::ControlRounding);
+                if (chosen || hovered || g_hoveredMatch == r.finishedAt) draw->AddRectFilled(ImVec2(origin.x - kRowInset, y + 1.0f), ImVec2(origin.x + width + kRowInset, y + rowHeight - 1.0f), Faded(chosen ? Palette::Fill : Palette::BoxBg), OverlayMenuTheme::Metrics::ControlRounding);
 
+                DrawPortrait(draw, ImVec2(origin.x, y + std::round((rowHeight - portrait) * 0.5f)), portrait, r);
                 const std::string number = MetricNumber(metric, metric.value(r));
-                const float numberLeft = origin.x + width - unitWidth - std::round(smallSize * 0.35f) - TextWidth(number.c_str(), true);
-                TextAt(draw, ImVec2(numberLeft, y + std::round((rowHeight - font) * 0.5f)), number.c_str(), Palette::Text, true);
-                TextAt(draw, ImVec2(origin.x + width - unitWidth, y + std::round((rowHeight - font) * 0.5f) + (font - smallSize) * 0.6f), metric.unit, Palette::TextMuted, false, smallSize);
+                const float right = origin.x + width - std::round(font * 0.6f);
+                const float numberLeft = right - unitWidth - std::round(smallSize * 0.35f) - TextWidth(number.c_str(), true);
+                TextAt(draw, ImVec2(numberLeft, y + lineTop), number.c_str(), Palette::Text, true);
+                TextAt(draw, ImVec2(right - unitWidth, y + lineTop + (font - smallSize) * 0.6f), metric.unit, Palette::TextMuted, false, smallSize);
+                const std::string time = Date(r.finishedAt, "%H:%M");
+                const float timeLeft = right - TextWidth(time.c_str(), false, smallSize);
+                TextAt(draw, ImVec2(timeLeft, y + lineTop + font + 2.0f), time.c_str(), Palette::TextFaint, false, smallSize);
 
-                const float textLeft = origin.x + timeWidth;
-                const float textRight = numberLeft - font * 0.6f;
-                TextAt(draw, ImVec2(origin.x, y + lineTop + (font - smallSize) * 0.6f), Date(r.finishedAt, "%H:%M").c_str(), Palette::TextFaint, false, smallSize);
-                ClippedTextAt(draw, ImVec2(textLeft, y + lineTop), textRight, ChampionName(r), Palette::Text, true);
-                ClippedTextAt(draw, ImVec2(textLeft, y + lineTop + font + 2.0f), textRight, MapNames::Display(r.map).c_str(), Palette::TextMuted, false, smallSize);
+                const float textLeft = origin.x + portrait + std::round(font * 0.65f);
+                ClippedTextAt(draw, ImVec2(textLeft, y + lineTop), numberLeft - font * 0.6f, ChampionName(r), Palette::Text, true);
+                ClippedTextAt(draw, ImVec2(textLeft, y + lineTop + font + 2.0f), timeLeft - font * 0.6f, MapNames::Display(r.map).c_str(), Palette::TextMuted, false, smallSize);
             }
             ImGui::SetCursorScreenPos(origin);
             ImGui::Dummy(ImVec2(width, items.empty() ? 0.0f : topOf(items.back()) + rowHeight));
-            UiWidgets::ScrollAffordance(0.0f, Palette::BoxBg);
+            UiWidgets::ScrollAffordance();
         }
-        UiWidgets::EndCard();
+        ImGui::EndChild();
     }
 
     void OpenFolder() {
@@ -685,20 +695,24 @@ namespace {
         const std::string map = "on " + MapNames::Display(r.map);
         ClippedTextAt(draw, ImVec2(at.x + nameWidth + titleSize * 0.35f, at.y + (titleSize - font) * 0.8f), right, map.c_str(), Palette::TextMuted);
 
-        const float factsY = at.y + titleSize + 4.0f;
+        // The date and length follow the map, or go under it where they do not
+        // fit beside it.
         const float between = smallSize * 1.3f;
-        float x = at.x;
-        const auto fact = [&](const std::string& text) {
-            ClippedTextAt(draw, ImVec2(x, factsY), right, text.c_str(), Palette::TextMuted, false, smallSize);
-            x += TextWidth(text.c_str(), false, smallSize) + between;
-        };
-        fact(Date(r.finishedAt, "%d %b %Y, %H:%M"));
-        fact("Lasted " + Duration(r.matchSeconds));
+        const std::string facts[] = {Date(r.finishedAt, "%d %b %Y, %H:%M"), "Lasted " + Duration(r.matchSeconds)};
+        const float mapRight = at.x + nameWidth + titleSize * 0.35f + TextWidth(map.c_str());
+        const bool beside = mapRight + between * 2.0f + TextWidth(facts[0].c_str(), false, smallSize) + TextWidth(facts[1].c_str(), false, smallSize) <= right;
+        const float factsY = beside ? at.y + (titleSize - smallSize) * 0.8f : at.y + titleSize + 4.0f;
+        float x = beside ? mapRight + between : at.x;
+        for (const std::string& fact : facts) {
+            ClippedTextAt(draw, ImVec2(x, factsY), right, fact.c_str(), beside ? Palette::TextFaint : Palette::TextMuted, false, smallSize);
+            x += TextWidth(fact.c_str(), false, smallSize) + between;
+        }
 
-        ImGui::SetCursorScreenPos(ImVec2(at.x + width - button, at.y));
+        // Level with the name's middle.
+        ImGui::SetCursorScreenPos(ImVec2(at.x + width - button, at.y - std::floor((button - titleSize) * 0.5f)));
         const bool deleted = UiWidgets::HoldButton("##deleteMatch", UiWidgets::Icon::Delete, kDeleteHoldSeconds, "Hold to delete this match");
         ImGui::SetCursorScreenPos(at);
-        ImGui::Dummy(ImVec2(width, std::max(button, titleSize + 4.0f + smallSize)));
+        ImGui::Dummy(ImVec2(width, beside ? titleSize : titleSize + 4.0f + smallSize));
         return deleted;
     }
 
@@ -779,48 +793,90 @@ namespace {
         ImGui::Dummy(ImVec2(width, y - rowGap - origin.y));
     }
 
-    // The largest causes of the match's slow frames, each as a bar of its
-    // share of the time they cost.
+    // The time the match's slow frames cost as a ring split by what caused
+    // them, with the causes under it or, on a wide stretch, beside it.
+    // Pointing at a part or its name puts its numbers in the middle.
     void SlowFrameCauses(const MatchHistory::SlowFrames& slow) {
-        constexpr std::size_t kShownCauses = 5;
+        constexpr int kShownCauses = 5;
         constexpr double kSmallestShare = 0.01;
+        // Greys that fall behind the largest cause, and one for all the rest.
+        const ImU32 colors[kShownCauses + 1] = {Accent(), Palette::IconIdle, Palette::TextFaint, Palette::Raised, IM_COL32(64, 64, 70, 255), Palette::Fill};
+        UiWidgets::RingShare shares[kShownCauses + 1];
+        std::string labels[kShownCauses + 1];
+        int count = 0;
+        double listed = 0.0;
+        for (const MatchHistory::SlowCause& cause : slow.causes) {
+            if (count == kShownCauses || (count > 0 && cause.ms < slow.lostMs * kSmallestShare)) break;
+            labels[count] = SlowCauseText(cause);
+            shares[count] = {static_cast<float>(cause.ms), colors[count]};
+            listed += cause.ms;
+            ++count;
+        }
+        if (slow.lostMs - listed >= slow.lostMs * kSmallestShare) {
+            labels[count] = "Everything else";
+            shares[count] = {static_cast<float>(slow.lostMs - listed), colors[kShownCauses]};
+            ++count;
+        }
+
+        UiWidgets::SubHeader("What slowed frames down");
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
         const float font = ImGui::GetFontSize();
         const float smallSize = SmallFontSize();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x;
+        const float radius = std::round(font * 4.7f);
+        const float thickness = std::round(font * 1.25f);
+        const float rowHeight = std::round(font * 1.45f);
+        const float causesHeight = rowHeight * static_cast<float>(count);
+        const bool beside = width >= font * 26.0f;
+        const float causesLeft = beside ? origin.x + radius * 2.0f + font * 1.8f : origin.x;
+        const float causesTop = beside ? origin.y + std::max(0.0f, std::round(radius - causesHeight * 0.5f)) : origin.y + radius * 2.0f + std::round(font * 0.8f);
+        const float causesWidth = origin.x + width - causesLeft;
+        const ImVec2 center(beside ? origin.x + radius : std::floor(origin.x + width * 0.5f), origin.y + radius);
         ImDrawList* draw = ImGui::GetWindowDrawList();
 
-        TextAt(draw, origin, "What slowed frames down", Palette::TextMuted, true, smallSize);
-        char total[64];
-        std::snprintf(total, sizeof(total), "%s slow frames cost %.1f s", Grouped(slow.count).c_str(), slow.lostMs / 1000.0);
-        TextAt(draw, ImVec2(origin.x + width - TextWidth(total, false, smallSize), origin.y), total, Palette::TextFaint, false, smallSize);
+        ImGui::SetCursorScreenPos(ImVec2(center.x - radius, center.y - radius));
+        ImGui::InvisibleButton("##slowRing", ImVec2(radius * 2.0f, radius * 2.0f));
+        int lit = ImGui::IsItemHovered() ? UiWidgets::RingShareAt(ImGui::GetMousePos(), center, radius - thickness * 0.5f, thickness, shares, count) : -1;
+        for (int i = 0; i < count; ++i) {
+            ImGui::PushID(i);
+            ImGui::SetCursorScreenPos(ImVec2(causesLeft, causesTop + rowHeight * static_cast<float>(i)));
+            ImGui::InvisibleButton("##cause", ImVec2(std::max(1.0f, causesWidth), rowHeight));
+            if (ImGui::IsItemHovered()) lit = i;
+            ImGui::PopID();
+        }
 
-        std::string labels[kShownCauses];
-        std::size_t count = 0;
-        float labelWidth = 0.0f;
-        for (; count < slow.causes.size() && count < kShownCauses; ++count) {
-            if (count > 0 && slow.causes[count].ms < slow.lostMs * kSmallestShare) break;
-            labels[count] = SlowCauseText(slow.causes[count]);
-            labelWidth = std::max(labelWidth, TextWidth(labels[count].c_str(), false, smallSize));
+        const float shareWidth = TextWidth("100%", true, smallSize) + font * 0.5f;
+        const float swatch = std::round(smallSize * 0.62f);
+        char text[48];
+        for (int i = 0; i < count; ++i) {
+            const float middle = causesTop + rowHeight * (static_cast<float>(i) + 0.5f);
+            const float y = std::floor(middle - smallSize * 0.5f);
+            const bool dimmed = lit >= 0 && lit != i;
+            const auto shade = [dimmed](const ImU32 color) { return dimmed ? ScaleAlpha(color, 0.45f) : color; };
+            const float swatchTop = std::floor(middle - swatch * 0.5f) + 1.0f;
+            draw->AddRectFilled(ImVec2(causesLeft, swatchTop), ImVec2(causesLeft + swatch, swatchTop + swatch), Faded(shade(shares[i].color)), 2.0f);
+            std::snprintf(text, sizeof(text), "%.0f%%", shares[i].amount / slow.lostMs * 100.0);
+            const float shareLeft = causesLeft + swatch + font * 0.5f;
+            TextAt(draw, ImVec2(shareLeft, y), text, shade(Palette::Text), true, smallSize);
+            ClippedTextAt(draw, ImVec2(shareLeft + shareWidth, y), causesLeft + causesWidth, labels[i].c_str(), shade(Palette::TextMuted), false, smallSize);
         }
-        labelWidth = std::min(labelWidth, width * 0.5f);
-        const float rowHeight = std::round(font * 1.45f);
-        const float barLeft = origin.x + labelWidth + font;
-        const float shareWidth = TextWidth("100%", false, smallSize) + 8.0f;
-        const float barRoom = std::max(1.0f, origin.x + width - shareWidth - barLeft);
-        const double largest = count > 0 ? slow.causes[0].ms : 1.0;
-        float y = origin.y + smallSize + std::round(font * 0.45f);
-        for (std::size_t i = 0; i < count; ++i) {
-            const float middle = y + rowHeight * 0.5f;
-            ClippedTextAt(draw, ImVec2(origin.x, middle - smallSize * 0.5f), origin.x + labelWidth, labels[i].c_str(), Palette::Text, false, smallSize);
-            const float length = std::max(2.0f, barRoom * static_cast<float>(slow.causes[i].ms / largest));
-            draw->AddRectFilled(ImVec2(barLeft, middle - 3.0f), ImVec2(barLeft + length, middle + 3.0f), Faded(Palette::Raised), 3.0f);
-            char share[16];
-            std::snprintf(share, sizeof(share), "%.0f%%", slow.causes[i].ms / slow.lostMs * 100.0);
-            TextAt(draw, ImVec2(barLeft + length + 8.0f, middle - smallSize * 0.5f), share, Palette::TextMuted, false, smallSize);
-            y += rowHeight;
+
+        UiWidgets::DrawRingShares(draw, center, radius - thickness * 0.5f, thickness, shares, count, lit);
+        const float valueSize = std::round(font * 1.45f);
+        const auto centered = [&](const char* line, const float y, const ImU32 color, const bool strong, const float size) { TextAt(draw, ImVec2(std::floor(center.x - TextWidth(line, strong, size) * 0.5f), y), line, color, strong, size); };
+        const float top = std::floor(center.y - (valueSize + 2.0f + smallSize) * 0.5f);
+        std::snprintf(text, sizeof(text), "%.1f s", (lit >= 0 ? shares[lit].amount : slow.lostMs) / 1000.0);
+        centered(text, top, Palette::Text, true, valueSize);
+        if (lit >= 0) {
+            std::snprintf(text, sizeof(text), "%.0f%% of %.1f s", shares[lit].amount / slow.lostMs * 100.0, slow.lostMs / 1000.0);
+        } else {
+            std::snprintf(text, sizeof(text), "%s slow frame%s", Grouped(slow.count).c_str(), slow.count == 1 ? "" : "s");
         }
-        ImGui::Dummy(ImVec2(width, y - origin.y));
+        centered(text, top + valueSize + 2.0f, Palette::TextMuted, false, smallSize);
+
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::Dummy(ImVec2(width, std::max(origin.y + radius * 2.0f, causesTop + causesHeight) - origin.y));
     }
 
     const char* RateName(const PerformanceProduct::UpdateRate rate) {
@@ -983,15 +1039,26 @@ namespace {
         UiWidgets::SubHeader("Boost");
         ImGui::Dummy(ImVec2(0.0f, std::round(font * 0.2f)));
 
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float width = ImGui::GetContentRegionAvail().x;
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        const char* name = ProfileName(r.boostProfile);
-        TextAt(draw, at, name, Palette::Text, true);
-        std::string beside = note.closest;
-        if (r.boostChanged) beside += beside.empty() ? "options changed during the match" : ", options changed during the match";
-        ClippedTextAt(draw, ImVec2(at.x + TextWidth(name, true) + font * 0.6f, at.y + (font - smallSize) * 0.6f), at.x + width, beside.c_str(), Palette::TextMuted, false, smallSize);
-        ImGui::Dummy(ImVec2(width, font));
+        const auto wrapped = [smallSize](const std::string& text) {
+            ImGui::PushFont(nullptr, smallSize);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Palette::TextMuted));
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(text.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+        };
+        ImGui::PushFont(OverlayMenuTheme::StrongFont(), 0.0f);
+        ImGui::TextUnformatted(ProfileName(r.boostProfile));
+        ImGui::PopFont();
+        std::string about = note.closest;
+        if (r.boostChanged) about += about.empty() ? "options changed during the match" : ", options changed during the match";
+        if (!about.empty()) {
+            about[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(about[0])));
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + 2.0f);
+            wrapped(about);
+        }
 
         const char* addedLabel = note.closest.empty() ? "On" : "Added";
         const float labelWidth = std::max(TextWidth(addedLabel, false, smallSize), TextWidth("Left out", false, smallSize)) + font;
@@ -1000,13 +1067,7 @@ namespace {
             const ImVec2 line = ImGui::GetCursorScreenPos();
             TextAt(draw, line, label, Palette::TextFaint, false, smallSize);
             ImGui::SetCursorScreenPos(ImVec2(line.x + labelWidth, line.y));
-            ImGui::PushFont(nullptr, smallSize);
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Palette::TextMuted));
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextUnformatted(text.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-            ImGui::PopFont();
+            wrapped(text);
         };
         names(addedLabel, note.added);
         names("Left out", note.leftOut);
@@ -1148,15 +1209,15 @@ namespace {
         }
     }
 
-    // Names the lines and marks of the timeline. It wraps onto more lines as
-    // the width needs and takes its own space in the layout.
-    void TimelineKey(const float markSize) {
+    // Names the lines of the timeline and the marks this match has. It wraps
+    // onto more lines as the width needs and takes its own space in the layout.
+    void TimelineKey(const Timeline& timeline, const float markSize) {
         const float smallSize = SmallFontSize();
         struct Line {
             ImU32 color;
             const char* name;
         };
-        const Line lines[] = {{Accent(), "Average FPS"}, {Palette::Warning, "Slowest frame"}};
+        const Line lines[] = {{Accent(), "Average FPS"}, {Palette::TextFaint, "Slowest frame"}};
         struct Entry {
             Event sample;
             const char* name;
@@ -1186,6 +1247,8 @@ namespace {
             x += TextWidth(line.name, false, smallSize) + smallSize;
         }
         for (const Entry& entry : entries) {
+            const auto isEntry = [&](const Event& e) { return e.kind == entry.sample.kind && (e.kind != EventKind::Kill || e.value == entry.sample.value); };
+            if (std::none_of(timeline.events.begin(), timeline.events.end(), isEntry)) continue;
             const float entryWidth = markSize + smallSize * 0.4f + TextWidth(entry.name, false, smallSize);
             if (x > origin.x && x + entryWidth > origin.x + width) {
                 x = origin.x;
@@ -1295,7 +1358,7 @@ namespace {
     // Average FPS of each stretch of the match with the slowest frame of the
     // stretch on the same scale, the events underneath, and a zoom that a
     // drag picks. Zoomed out, each pixel shows the spread of its stretches.
-    void MatchTimeline(const Timeline& t) {
+    void MatchTimeline(const Timeline& t, const float plotHeight) {
         const std::size_t count = t.fps.size();
         if (count < 2 || t.seconds <= 0.0) {
             UiWidgets::Caption("No timeline was saved for this match.");
@@ -1305,10 +1368,8 @@ namespace {
         const double total = static_cast<double>(count) * bucket;
         TimelineHeader(total);
 
-        const float font = ImGui::GetFontSize();
         const float smallSize = SmallFontSize();
         const float axisWidth = std::round(TextWidth("0000", false, smallSize) + 8.0f);
-        const float plotHeight = std::round(font * 12.0f);
         const float markSize = std::round(smallSize * 0.8f);
         const float eventsHeight = markSize + 6.0f;
         const float timeHeight = smallSize + 4.0f;
@@ -1374,7 +1435,7 @@ namespace {
         points.reserve(columns.size());
         for (const Column& column : columns)
             points.emplace_back(column.x, yOf(column.worstMs > 0.0f ? 1000.0 / column.worstMs : 0.0));
-        draw->AddPolyline(points.data(), static_cast<int>(points.size()), Faded(Palette::Warning), ImDrawFlags_None, 1.2f);
+        draw->AddPolyline(points.data(), static_cast<int>(points.size()), Faded(Palette::TextFaint), ImDrawFlags_None, 1.2f);
         points.clear();
         const ImU32 fill = Faded(WithAlpha(Accent(), 24));
         const ImU32 spread = Faded(WithAlpha(Accent(), 70));
@@ -1444,30 +1505,38 @@ namespace {
         UiWidgets::EndTooltip();
     }
 
-    // Returns true when the player deleted the match.
-    bool MatchDetail(const Record& r) {
-        bool deleteMatch = false;
-        if (UiWidgets::BeginCard("historyMatch")) {
-            const float blockGap = std::round(ImGui::GetFontSize() * 1.1f);
-            deleteMatch = MatchHeading(r);
-            if (g_deleteFailed == r.finishedAt) UiWidgets::StatusLine(Tone::Danger, "Could not delete this match");
-            ImGui::Dummy(ImVec2(0.0f, blockGap * 0.6f));
-            MatchFigures(r);
-            ImGui::Dummy(ImVec2(0.0f, blockGap * 0.6f));
-            if (const Timeline* timeline = TimelineOf(r)) {
-                MatchTimeline(*timeline);
-                TimelineKey(std::round(SmallFontSize() * 0.8f));
-            } else {
-                UiWidgets::Caption("No timeline was saved for this match.");
-            }
-            if (r.slowFrames.count > 0 && r.slowFrames.lostMs > 0.0 && !r.slowFrames.causes.empty()) {
-                ImGui::Dummy(ImVec2(0.0f, blockGap));
-                SlowFrameCauses(r.slowFrames);
-            }
-            ImGui::Dummy(ImVec2(0.0f, blockGap));
-            MatchBoost(r);
+    // The page's columns are child windows without a surface of their own,
+    // since text wraps to its window.
+    void BeginPlainColumn(const char* id, const float width) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::BeginChild(id, ImVec2(width, 0.0f), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar();
+    }
+
+    // What the chosen match's figures come from: its slow frames and the Boost
+    // it ran with.
+    void MatchCauses(const Record& r) {
+        if (r.slowFrames.count > 0 && r.slowFrames.lostMs > 0.0 && !r.slowFrames.causes.empty()) {
+            SlowFrameCauses(r.slowFrames);
+            ImGui::Dummy(ImVec2(0.0f, std::round(ImGui::GetFontSize() * 0.8f)));
         }
-        UiWidgets::EndCard();
+        MatchBoost(r);
+    }
+
+    // Returns true when the player deleted the match.
+    bool MatchDetail(const Record& r, const float timelineHeight) {
+        const float blockGap = std::round(ImGui::GetFontSize() * 0.4f);
+        const bool deleteMatch = MatchHeading(r);
+        if (g_deleteFailed == r.finishedAt) UiWidgets::StatusLine(Tone::Danger, "Could not delete this match");
+        ImGui::Dummy(ImVec2(0.0f, blockGap));
+        MatchFigures(r);
+        ImGui::Dummy(ImVec2(0.0f, blockGap));
+        if (const Timeline* timeline = TimelineOf(r)) {
+            MatchTimeline(*timeline, timelineHeight);
+            TimelineKey(*timeline, std::round(SmallFontSize() * 0.8f));
+        } else {
+            UiWidgets::Caption("No timeline was saved for this match.");
+        }
         return deleteMatch;
     }
 
@@ -1511,29 +1580,58 @@ namespace PerformanceHistoryUi {
 
         const std::size_t selected = SelectedIndex(matches);
         MatchGraph(matches, selected);
-
-        // The list is as tall as the chosen match beside it was last frame, and
-        // no taller than fits the page with its heading and buttons, so the
-        // whole of it can be on screen while it scrolls.
-        static float detailHeight = 0.0f;
-        static float actionsHeight = 0.0f;
         const float font = ImGui::GetFontSize();
-        const float listWidth = std::clamp(std::round(ImGui::GetContentRegionAvail().x * 0.3f), font * 16.0f, font * 21.0f);
-        const float fitting = ImGui::GetWindowSize().y - font * 8.0f;
+        ImGui::Dummy(ImVec2(0.0f, std::round(font * 0.6f)));
+
+        // The list, the chosen match, and beside it what its figures come
+        // from, which goes under it on a page too narrow for three columns.
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float gap = std::round(font * 2.0f);
+        const float listWidth = std::clamp(std::round(width * 0.22f), font * 16.0f, font * 19.0f);
+        const float causesWidth = std::round(font * 17.0f);
+        const bool threeColumns = width - listWidth - causesWidth - gap * 2.0f >= font * 32.0f;
+        const float detailWidth = width - listWidth - gap - (threeColumns ? causesWidth + gap : 0.0f);
+
+        // Side by side, the three end above the dock where they can: the match's
+        // timeline takes the height the rest of it leaves, by its size on the
+        // frame before. Otherwise the list is as tall as the match beside it,
+        // and no taller than fits the page, so the whole of it can be on
+        // screen while it scrolls.
+        static float timelineHeight = 0.0f;
+        static float detailHeight = 0.0f;
+        static float aroundList = 0.0f;
+        const float listTop = ImGui::GetCursorPosY();
+        const float room = ImGui::GetWindowSize().y - OverlayMenuTheme::Metrics::DockHeight - std::round(font * 0.8f) - listTop;
+        const float aroundTimeline = detailHeight - timelineHeight;
+        timelineHeight = threeColumns && detailHeight > 0.0f ? std::round(std::clamp(room - aroundTimeline, font * 8.0f, font * 20.0f)) : std::round(font * 12.0f);
+        const float fitting = threeColumns ? std::max(room, aroundTimeline + timelineHeight) : std::min(detailHeight, ImGui::GetWindowSize().y - font * 8.0f);
+        const float listHeight = std::max(font * 12.0f, fitting - aroundList);
         char title[48];
         ImGui::BeginGroup();
-        UiWidgets::SectionHeader(ListTitle(matches.size(), title, sizeof(title)));
-        MatchList(matches, selected, ImVec2(listWidth, std::max(font * 12.0f, std::min(detailHeight > 0.0f ? detailHeight : font * 34.0f, fitting) - actionsHeight)));
-        const float actionsTop = ImGui::GetCursorPosY();
+        UiWidgets::SubHeader(ListTitle(matches.size(), title, sizeof(title)));
+        // The rows' text stands under the title, and their light reaches past it.
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() - kRowInset);
+        MatchList(matches, selected, ImVec2(listWidth + kRowInset, listHeight));
         ListActions();
-        actionsHeight = ImGui::GetCursorPosY() - actionsTop;
         ImGui::EndGroup();
-        ImGui::SameLine(0.0f, std::round(font * 0.9f));
-        ImGui::BeginGroup();
-        UiWidgets::SectionHeader("Chosen match");
-        const bool deleteMatch = MatchDetail(matches[selected]);
+        aroundList = ImGui::GetItemRectSize().y - listHeight;
+
+        ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + listWidth + gap, listTop));
+        const float detailLeft = ImGui::GetCursorPosX();
+        BeginPlainColumn("historyMatch", detailWidth);
+        const bool deleteMatch = MatchDetail(matches[selected], timelineHeight);
+        if (!threeColumns) {
+            ImGui::Dummy(ImVec2(0.0f, std::round(font * 1.1f)));
+            MatchCauses(matches[selected]);
+        }
+        ImGui::EndChild();
         detailHeight = ImGui::GetItemRectSize().y;
-        ImGui::EndGroup();
+        if (threeColumns) {
+            ImGui::SetCursorPos(ImVec2(detailLeft + detailWidth + gap, listTop));
+            BeginPlainColumn("historyCauses", causesWidth);
+            MatchCauses(matches[selected]);
+            ImGui::EndChild();
+        }
         if (deleteMatch) DeleteMatch(matches, selected);
     }
 } // namespace PerformanceHistoryUi

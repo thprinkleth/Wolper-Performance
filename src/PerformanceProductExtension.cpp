@@ -44,6 +44,7 @@
 #include "Features/UsageChecks.h"
 #include "Features/WindowsScheduling.h"
 #include "src/Game/GameContext.h"
+#include "src/Overlay/OverlayBackdrop.h"
 #include "src/Runtime/BuildConfig.h"
 #include "src/Runtime/ProductExtension.h"
 #include "src/Runtime/ProductRuntimeContext.h"
@@ -139,6 +140,7 @@ namespace {
         FrameLimiter::OnPresent();
         PerformanceMonitor::OnPresent(*frame);
         SystemCheck::OnPresent(*frame);
+        OverlayBackdrop::ReleaseUnusedGame();
     }
 
     void OnResize() {

@@ -1,13 +1,13 @@
 # Wolper Performance
 
 Wolper Performance shows how well Paladins really runs, helps it run faster,
-and keeps a record of every match. Press **Left Alt** to open it; the switch
-beside the title moves between its three pages.
+and keeps a record of every match. Press **Left Alt** to open it; the words
+beside the title are its three pages.
 
 **Panel** puts a clean on-screen readout of FPS, frametime, 1% and 0.1% lows,
 hitches, ping, and memory use over the game. Pick a one-line or expanded view
-with a live frametime graph, choose which stats appear, and place it in any
-corner or drag it anywhere. Match stats count only real play, so loading,
+with a live frametime graph, choose which stats appear, and drag it to any
+place on the picture of your screen. Match stats count only real play, so loading,
 round ends, and time spent alt-tabbed never drag your numbers down.
 
 **Boost** might give you 10-20% fps gains, depending on your setup. Choose a profile:
