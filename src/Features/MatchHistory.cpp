@@ -319,12 +319,13 @@ namespace MatchHistory {
         }
 
         // Each event is [seconds, kind, value], with the detail text fourth
-        // when there is one.
+        // and the champion fifth when there are any.
         Json EventsJson(const std::vector<Event>& events) {
             Json result = Json::array();
             for (const Event& e : events) {
                 Json entry{std::round(static_cast<double>(e.seconds) * 100.0) / 100.0, static_cast<int>(e.kind), std::round(static_cast<double>(e.value) * 10.0) / 10.0};
-                if (!e.detail.empty()) entry.push_back(e.detail);
+                if (!e.detail.empty() || !e.champion.empty()) entry.push_back(e.detail);
+                if (!e.champion.empty()) entry.push_back(e.champion);
                 result.push_back(std::move(entry));
             }
             return result;
@@ -337,15 +338,19 @@ namespace MatchHistory {
             if (it == object.end() || !it->is_array()) return result;
             for (const auto& entry : *it) {
                 if (result.size() >= kEventLimit) break;
-                if (!entry.is_array() || entry.size() < 3 || entry.size() > 4 || !entry[0].is_number() || !entry[1].is_number_integer() || !entry[2].is_number()) continue;
+                if (!entry.is_array() || entry.size() < 3 || entry.size() > 5 || !entry[0].is_number() || !entry[1].is_number_integer() || !entry[2].is_number()) continue;
                 const double seconds = entry[0].get<double>();
                 const std::int64_t kind = entry[1].get<std::int64_t>();
                 const double value = entry[2].get<double>();
                 if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 1e6 || kind < 0 || kind > static_cast<int>(EventKind::Death) || !std::isfinite(value) || value < 0.0 || value > 1e6) continue;
-                Event event{static_cast<float>(seconds), static_cast<EventKind>(kind), static_cast<float>(value), {}};
-                if (entry.size() == 4 && entry[3].is_string()) {
+                Event event{static_cast<float>(seconds), static_cast<EventKind>(kind), static_cast<float>(value), {}, {}};
+                if (entry.size() > 3 && entry[3].is_string()) {
                     event.detail = entry[3].get<std::string>();
                     if (event.detail.size() > 96) event.detail.resize(96);
+                }
+                if (entry.size() > 4 && entry[4].is_string()) {
+                    event.champion = entry[4].get<std::string>();
+                    if (event.champion.size() > 32) event.champion.resize(32);
                 }
                 result.push_back(std::move(event));
             }

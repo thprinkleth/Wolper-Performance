@@ -38,6 +38,9 @@ namespace MatchHistory {
         float value = 0.0f;
         // Who was involved, for kills and deaths.
         std::string detail;
+        // The champion who died, or who killed you. Empty in matches saved
+        // without it.
+        std::string champion;
     };
 
     struct Timeline {

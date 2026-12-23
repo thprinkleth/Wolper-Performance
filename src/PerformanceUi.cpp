@@ -54,6 +54,7 @@
 #include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiFeedback.h"
 #include "src/Overlay/UiWidgets.h"
+#include "src/PerformanceColors.h"
 #include "src/PerformanceHistoryUi.h"
 #include "src/PerformanceState.h"
 #include "src/Runtime/ProductUiSupport.h"
@@ -1348,7 +1349,10 @@ namespace {
             char hint[256];
             const char* description = choice.description;
             if (description && estimate.percent > 0) description = HintNote(hint, description, UiWidgets::Tone::Success, "Estimated for your PC");
-            if (!UiWidgets::DialOption(choice.id, choice.title, content, description, selected)) continue;
+            UiWidgets::PushAccent(PerformanceColors::ProfileColor(choice.profile));
+            const bool picked = UiWidgets::DialOption(choice.id, choice.title, content, description, selected);
+            UiWidgets::PopAccent();
+            if (!picked) continue;
             state.boostProfile = choice.profile;
             if (!custom) state.boost = PerformanceProduct::BoostPreset(choice.profile);
         }
@@ -1435,6 +1439,8 @@ namespace {
         int value = 0;
         int iconLevel = 0;
         std::optional<ProfileEstimate> estimate;
+        // Zero for the accent.
+        ImU32 color = 0;
     };
 
     // One row of dials. Returns the newly picked value, or -1.
@@ -1450,7 +1456,9 @@ namespace {
             content.icon = icon;
             content.iconValue = choice.iconLevel;
             content.detail = choice.detail;
+            if (choice.color) UiWidgets::PushAccent(choice.color);
             if (UiWidgets::DialOption(choice.id, choice.title, content, nullptr, choice.value == selected)) picked = choice.value;
+            if (choice.color) UiWidgets::PopAccent();
         }
         UiWidgets::EndDials();
         ImGui::Dummy(ImVec2(0.0f, std::round(ImGui::GetFontSize() * 0.6f)));
@@ -1499,8 +1507,10 @@ namespace {
         int boostCount = 0;
         for (const BoostOffer& offer : kBoostOffers) {
             if (!offer.always && offer.choice.value != static_cast<int>(start->profile)) continue;
-            boostChoices[boostCount] = offer.choice;
-            boostChoices[boostCount++].estimate = EstimateProfile(offer.boost);
+            SetupChoice& choice = boostChoices[boostCount++];
+            choice = offer.choice;
+            choice.estimate = EstimateProfile(offer.boost);
+            choice.color = PerformanceColors::ProfileColor(static_cast<BoostProfile>(choice.value));
         }
         const int pickedBoost = SetupChoiceRow("Boost", boostChoices, boostCount, static_cast<int>(state.boostProfile), DrawProfileIcon);
         if (pickedBoost >= 0) {
@@ -1880,7 +1890,7 @@ namespace {
         const bool suggestionsBeside = grid.columns >= 4;
         float bottom = origin.y;
         const auto column = [&](const int first, const int count, void (*draw)()) {
-            UiWidgets::BeginRegion(ImVec2(origin.x + grid.Span(first) + (first > 0 ? grid.gap : 0.0f), origin.y), grid.Span(count));
+            UiWidgets::BeginRegion(ImVec2(origin.x + (grid.column + grid.gap) * static_cast<float>(first), origin.y), grid.Span(count));
             draw();
             bottom = (std::max)(bottom, UiWidgets::EndRegion());
         };
@@ -1889,6 +1899,11 @@ namespace {
         if (suggestionsBeside) column(3, 1, Suggestions);
         ImGui::SetCursorScreenPos(ImVec2(origin.x, bottom + std::round(ImGui::GetFontSize() * 1.2f)));
 
+        // The options are in the colour of the profile that sets them. Off
+        // sets none, and grey would make them look disabled.
+        const PerformanceProduct::BoostProfile profile = PerformanceProduct::state.boostProfile;
+        const bool colored = profile != PerformanceProduct::BoostProfile::Off;
+        if (colored) UiWidgets::PushAccent(PerformanceColors::ProfileColor(profile));
         UiWidgets::BeginGroups();
         EngineOptionRings();
         CoreOptionRings();
@@ -1902,6 +1917,7 @@ namespace {
         DisplayOptionRings();
         FrameRateLimitRings();
         UiWidgets::EndGroups();
+        if (colored) UiWidgets::PopAccent();
     }
 
     enum View {

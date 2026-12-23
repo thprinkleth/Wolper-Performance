@@ -92,13 +92,17 @@ namespace PerformanceMonitor {
             MatchHistory::EventKind kind = MatchHistory::EventKind::Kill;
             float value = 0.0f;
             std::string detail;
+            std::string champion;
         };
 
-        // Game thread. The scoreboard counts last seen for each player.
+        // Game thread. The scoreboard counts last seen for each player, and
+        // the champion, whose pawn may be gone by the time a death counts.
         struct PlayerTally {
             int id = 0;
             int kills = 0;
             int deaths = 0;
+            const UClass* pawnClass = nullptr;
+            std::string champion;
         };
 
         struct FrameStatistics {
@@ -547,12 +551,12 @@ namespace PerformanceMonitor {
         // Hitches have their own limit so a bad match leaves room for the
         // other events. A hitch is added as its frame counts; any other event
         // belongs after the held frames, which count before the next one.
-        void AddEvent(const MatchHistory::EventKind kind, const float value, std::string detail = {}) {
+        void AddEvent(const MatchHistory::EventKind kind, const float value, std::string detail = {}, std::string champion = {}) {
             const bool hitch = kind == MatchHistory::EventKind::Hitch;
             if (!g_matchActive || g_events.size() >= kEventLimit || (hitch && g_hitchEvents >= kHitchEventLimit)) return;
             if (hitch) ++g_hitchEvents;
             const double seconds = g_matchFrames.totalSeconds + (hitch ? 0.0 : g_heldSeconds);
-            g_events.push_back({static_cast<float>(seconds), kind, value, std::move(detail)});
+            g_events.push_back({static_cast<float>(seconds), kind, value, std::move(detail), std::move(champion)});
         }
 
         void PushTimelineBucket() {
@@ -778,7 +782,7 @@ namespace PerformanceMonitor {
             g_appliedGameTelemetryGeneration = generation;
             ApplyGameTelemetry(game, now);
             for (GameEvent& event : events)
-                AddEvent(event.kind, event.value, std::move(event.detail));
+                AddEvent(event.kind, event.value, std::move(event.detail), std::move(event.champion));
         }
 
         bool D3D9PresentParameters(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& parameters) {
@@ -1010,6 +1014,22 @@ namespace PerformanceMonitor {
             return name.empty() ? "Someone" : name;
         }
 
+        int TallyId(ATgRepInfo_Player* player) {
+            return player->r_nPlayerId > 0 ? player->r_nPlayerId : -player->ObjectInternalInteger;
+        }
+
+        void NoteChampion(PlayerTally& tally, ATgRepInfo_Player* player, ReadableMemory::RegionCache& memory) {
+            const ATgPawn* pawn = player->r_PawnOwner;
+            if (!pawn || !memory.IsReadable(pawn, sizeof(ATgPawn)) || !pawn->Class || pawn->Class == tally.pawnClass) return;
+            tally.pawnClass = pawn->Class;
+            tally.champion = std::string(ChampionNames::FromPawnClassName(pawn->Class->GetName()));
+        }
+
+        std::string TalliedChampion(ATgRepInfo_Player* player) {
+            const auto tally = std::find_if(g_tallies.begin(), g_tallies.end(), [id = TallyId(player)](const PlayerTally& t) { return t.id == id; });
+            return tally == g_tallies.end() ? std::string() : tally->champion;
+        }
+
         // One event per death on the scoreboard, named after the killer the
         // game recorded for it. When the game names nobody, the one player
         // whose kills rose in the same pass is the killer.
@@ -1052,14 +1072,16 @@ namespace PerformanceMonitor {
             int risenKills = 0;
             for (std::size_t i = 0; i < playerCount; ++i) {
                 ATgRepInfo_Player* player = players[i];
-                const int id = player->r_nPlayerId > 0 ? player->r_nPlayerId : -player->ObjectInternalInteger;
+                const int id = TallyId(player);
                 const int kills = std::max(0, player->r_Scores[static_cast<std::size_t>(ESCORE_TYPE::STYPE_KILLS)]);
                 const int playerDeaths = std::max(0, player->r_Scores[static_cast<std::size_t>(ESCORE_TYPE::STYPE_DEATHS)]);
                 const auto tally = std::find_if(g_tallies.begin(), g_tallies.end(), [id](const PlayerTally& t) { return t.id == id; });
                 if (tally == g_tallies.end()) {
-                    g_tallies.push_back({id, kills, playerDeaths});
+                    g_tallies.push_back({id, kills, playerDeaths, nullptr, {}});
+                    NoteChampion(g_tallies.back(), player, memory);
                     continue;
                 }
+                NoteChampion(*tally, player, memory);
                 if (kills > tally->kills) {
                     ++risenKills;
                     risenKiller = player;
@@ -1085,10 +1107,12 @@ namespace PerformanceMonitor {
                 if (victim == local) {
                     event.kind = MatchHistory::EventKind::Death;
                     event.detail = killer ? "Killed by " + PlayerName(killer) : "Died";
+                    if (killer) event.champion = TalliedChampion(killer);
                 } else {
                     event.kind = MatchHistory::EventKind::Kill;
                     event.value = killer == local ? 0.0f : teamOf(victim) == localTeam ? 2.0f : 1.0f;
                     event.detail = killer ? PlayerName(killer) + " killed " + PlayerName(victim) : PlayerName(victim) + " died";
+                    event.champion = TalliedChampion(victim);
                 }
                 events.push_back(std::move(event));
             }

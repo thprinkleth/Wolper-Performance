@@ -19,10 +19,14 @@
 #include "src/Overlay/OverlayPlacement.h"
 #include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
+#include "src/PerformanceColors.h"
 #include "src/PerformanceState.h"
 
 namespace {
     namespace Palette = OverlayMenuTheme::Palette;
+    using PerformanceColors::HitchColor;
+    using PerformanceColors::PingColor;
+    using PerformanceColors::RateColor;
 
     OverlayPlacement::Mover g_mover;
     PerformanceProduct::Position g_positionBeforeMove = PerformanceProduct::Position::TopRight;
@@ -33,9 +37,6 @@ namespace {
     // The in-game panel uses the same tokens as the menu.
     constexpr ImU32 kText = Palette::Text;
     constexpr ImU32 kDim = Palette::TextMuted;
-    constexpr ImU32 kGood = Palette::Success;
-    constexpr ImU32 kWarning = Palette::Warning;
-    constexpr ImU32 kBad = Palette::Danger;
     constexpr ImU32 kCard = Palette::BoxBg;
 
     // The accent marks only the frame-time trace; numbers carry a colour only
@@ -47,10 +48,6 @@ namespace {
 
     ImU32 AccentBright() {
         return ImGui::GetColorU32(ImGuiCol_CheckMark);
-    }
-
-    ImU32 HitchColor(const int hitches) {
-        return hitches > 0 ? kWarning : kText;
     }
 
     // Expanded-panel font sizes match the menu's authored scale.
@@ -162,20 +159,6 @@ namespace {
             slots[used++] = Slot{label, measured};
         }
         return std::ceil(measured * fontSize);
-    }
-
-    ImU32 RateColor(double value, double target) {
-        if (value <= 0.0) return kDim;
-        if (value >= target) return kGood;
-        if (value >= target * 0.75) return kWarning;
-        return kBad;
-    }
-
-    ImU32 PingColor(int ping) {
-        if (ping <= 0) return kDim;
-        if (ping < 60) return kGood;
-        if (ping < 120) return kWarning;
-        return kBad;
     }
 
     void FormatTime(int seconds, char* output, std::size_t capacity) {
