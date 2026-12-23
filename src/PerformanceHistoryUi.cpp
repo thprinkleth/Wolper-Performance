@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "ext/imgui/imgui.h"
-#include "ext/imgui/imgui_internal.h"
 #include "Features/MatchHistory.h"
 #include "src/Game/MapNames.h"
 #include "src/Overlay/ChampionPortraits.h"
@@ -42,6 +41,8 @@ namespace {
     using PerformanceProduct::HistoryRange;
     using UiColor::ScaleAlpha;
     using UiColor::WithAlpha;
+    using UiWidgets::PageRoom;
+    using UiWidgets::Region;
     using UiWidgets::Tone;
 
     constexpr float kLineThickness = 1.6f;
@@ -210,13 +211,6 @@ namespace {
 
     // ---- Layout ----------------------------------------------------------
 
-    // How tall content that starts here can be for the page to end above the
-    // dock without scrolling.
-    float PageRoom() {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        return std::max(0.0f, std::floor(ImGui::GetWindowHeight() - style.WindowPadding.y - OverlayMenuTheme::Metrics::PageBottomSpacing - style.ItemSpacing.y - ImGui::GetCursorPosY()));
-    }
-
     // The columns the page has room for, four at most.
     struct Grid {
         int columns = 1;
@@ -234,38 +228,6 @@ namespace {
         grid.column = std::floor((available - grid.gap * static_cast<float>(grid.columns - 1)) / static_cast<float>(grid.columns));
         return grid;
     }
-
-    // Lays out what is drawn while it exists in `width` from `position` on,
-    // as if the page were that narrow, and leaves the cursor at `position`.
-    class Region {
-    public:
-        Region(const ImVec2 position, const float width) : m_window(ImGui::GetCurrentWindow()), m_position(position), m_indent(m_window->DC.Indent.x), m_contentRight(m_window->ContentRegionRect.Max.x), m_workRight(m_window->WorkRect.Max.x) {
-            m_window->DC.Indent.x = position.x - m_window->Pos.x - m_window->DC.ColumnsOffset.x;
-            m_window->ContentRegionRect.Max.x = position.x + width;
-            m_window->WorkRect.Max.x = position.x + width;
-            ImGui::SetCursorScreenPos(position);
-        }
-        ~Region() {
-            m_window->DC.Indent.x = m_indent;
-            m_window->ContentRegionRect.Max.x = m_contentRight;
-            m_window->WorkRect.Max.x = m_workRight;
-            ImGui::SetCursorScreenPos(m_position);
-        }
-        Region(const Region&) = delete;
-        Region& operator=(const Region&) = delete;
-
-        // Where what is drawn so far ends on screen.
-        float Bottom() const {
-            return ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y;
-        }
-
-    private:
-        ImGuiWindow* m_window;
-        ImVec2 m_position;
-        float m_indent;
-        float m_contentRight;
-        float m_workRight;
-    };
 
     void GroupTitle(const char* text) {
         UiWidgets::SubHeader(text);
