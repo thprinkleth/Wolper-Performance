@@ -28,6 +28,7 @@
 #include "Features/MatchHistory.h"
 #include "Features/MouseMessages.h"
 #include "Features/MoveReplication.h"
+#include "Features/PendingCleanup.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/ProcessorHold.h"
@@ -99,6 +100,7 @@ namespace {
             .keepTexturesLoaded = boost.keepTexturesLoaded,
             .threadLag = boost.threadLag,
         });
+        PendingCleanup::Update();
         GarbageCollection::Update(boost.memoryCleanup, update.matchStarted, update.foreground);
         CleanupWalk::Update(boost.fasterCleanup);
         DecalWalk::Update(boost.fasterDecals);
