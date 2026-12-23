@@ -154,6 +154,7 @@ namespace {
             return;
         }
         OverlayBackdrop::DrawGame(draw, minimum, maximum, rounding, ImGui::GetStyle().Alpha);
+        UiWidgets::KeepLit(minimum, maximum);
 
         if (state.enabled) {
             const PerformancePanelRect panel = RenderPerformancePanelPreview(minimum, maximum, PreviewNumbers());
