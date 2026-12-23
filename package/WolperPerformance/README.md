@@ -44,6 +44,7 @@ snaps you back and breaks movement abilities.
 **History** saves each match and lines them up on one graph, so you can see
 what a Boost profile really changes. Open a match to see its FPS over time,
 with kills, deaths, and hitches marked along the way. Matches are kept in
-`%APPDATA%\Wolper\performance\matches`.
+`%APPDATA%\Wolper\performance\matches`; **Saved data** on the **Panel** view
+deletes them all.
 
 WOLPER Performance works independently or alongside the other Wolper products.

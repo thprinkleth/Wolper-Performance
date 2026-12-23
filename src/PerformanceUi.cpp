@@ -47,6 +47,7 @@
 #include "Features/UsageChecks.h"
 #include "Features/WindowsScheduling.h"
 #include "src/Overlay/OverlayMenuTheme.h"
+#include "src/Overlay/SavedData.h"
 #include "src/Overlay/SetupSheet.h"
 #include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
@@ -179,6 +180,11 @@ namespace {
         }
         UiWidgets::EndSection();
         if (!state.enabled) ImGui::EndDisabled();
+
+        static constexpr SavedData::Kind kSaved[] = {
+            {"Match history", "match", "matches", "The frame rates and timelines in History.", "This can't be undone.", MatchHistory::Saved, MatchHistory::DeleteAll},
+        };
+        SavedData::Section(kSaved);
 
         // Each column is its own child window, so the disabled scope cannot
         // span the column break.
@@ -1658,24 +1664,6 @@ namespace {
         UiWidgets::EndSection();
     }
 
-    // Apart from the profiles, since it changes where players are drawn and
-    // not how fast the game runs.
-    void OtherPlayerSettings() {
-        auto& state = PerformanceProduct::state;
-        static constexpr UiWidgets::Segment kSmoothing[] = {
-            {"Game", nullptr, true, "The game slides players to each new position over an eighth of a second."},
-            {"Half", nullptr, true, "Half the game's time."},
-            {"Quarter", nullptr, true, "A quarter of the game's time."},
-            {"None", nullptr, true, "Players are drawn exactly where the server last put them."},
-        };
-        UiWidgets::BeginSection("Other players");
-        int smoothing = static_cast<int>(state.positionSmoothing);
-        if (UiWidgets::SegmentedRow("positionSmoothing", "Position smoothing", kSmoothing, IM_ARRAYSIZE(kSmoothing), &smoothing, "Less draws other players closer to where the server has them and where your shots land, and their movement looks less smooth.")) {
-            state.positionSmoothing = static_cast<PerformanceProduct::Smoothing>(smoothing);
-        }
-        UiWidgets::EndSection();
-    }
-
     void DisplaySettings() {
         auto& boost = PerformanceProduct::state.boost;
         char help[256];
@@ -1766,7 +1754,6 @@ namespace {
         }
         UiWidgets::BeginColumns("boostColumns", 2, ImGui::GetFontSize() * 24.0f);
         FrameRateLimitSettings();
-        OtherPlayerSettings();
         UiWidgets::NextColumn();
         YourPcSettings();
         UiWidgets::EndColumns();

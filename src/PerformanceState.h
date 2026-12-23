@@ -63,15 +63,6 @@ namespace PerformanceProduct {
         Smart = 3,
     };
 
-    // How long other players' drawn bodies take to reach each position the
-    // server sends for them: the game's eighth of a second, or less.
-    enum class Smoothing : int {
-        Game = 0,
-        Half = 1,
-        Quarter = 2,
-        None = 3,
-    };
-
     // Every option a boost profile sets.
     struct BoostSettings {
         bool dedicatedCore = false;
@@ -222,9 +213,6 @@ namespace PerformanceProduct {
     // values as Off.
     BoostProfile SavedBoostProfile(int value, BoostProfile retired);
 
-    // The time a smoothing choice gives the game, in seconds.
-    float SmoothingSeconds(Smoothing smoothing);
-
     inline constexpr float MinFrameRateLimit = 60.0f;
     inline constexpr float MaxFrameRateLimit = 1500.0f;
 
@@ -293,9 +281,6 @@ namespace PerformanceProduct {
         float menuFrameRateLimit = 320.0f;
         float matchFrameRateLimit = 0.0f;
         float backgroundFrameRateLimit = 60.0f;
-        // Apart from the profiles: it changes where players are drawn, not
-        // how fast the game runs.
-        Smoothing positionSmoothing = Smoothing::Half;
 
         HistoryMetric historyMetric = HistoryMetric::Fps;
         HistoryRange historyRange = HistoryRange::Last30;

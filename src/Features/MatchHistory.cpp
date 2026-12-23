@@ -475,6 +475,25 @@ namespace MatchHistory {
             return result;
         }
 
+        void AddFiles(std::vector<fs::path>& files, const fs::path& directory, const wchar_t* extension) {
+            std::error_code error;
+            for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+                std::error_code unreadable;
+                if (it->is_regular_file(unreadable) && it->path().extension() == extension) files.push_back(it->path());
+            }
+        }
+
+        // Every match's files, and the recordings an early version kept beside
+        // them.
+        std::vector<fs::path> SavedFiles() {
+            std::vector<fs::path> files;
+            const fs::path directory = Directory();
+            if (directory.empty()) return files;
+            AddFiles(files, directory, L".json");
+            AddFiles(files, directory.parent_path() / L"captures", L".csv");
+            return files;
+        }
+
         // What a scan found since the render thread last took it.
         struct Found {
             // Every summary file in the folder, sorted; set once the scan
@@ -690,6 +709,18 @@ namespace MatchHistory {
             g_names.erase(at);
         }
         return true;
+    }
+
+    SavedData::Amount Saved() {
+        const std::vector<fs::path> files = SavedFiles();
+        const auto matches = std::count_if(files.begin(), files.end(), [](const fs::path& file) { return file.extension() == L".json" && !file.filename().native().ends_with(kTimelineSuffix); });
+        return {static_cast<std::size_t>(matches), SavedData::SizeOf(files)};
+    }
+
+    std::size_t DeleteAll() {
+        const std::size_t left = SavedData::Delete(SavedFiles());
+        g_savedGeneration.fetch_add(1, std::memory_order_release);
+        return left;
     }
 
     bool LoadTimeline(const Record& record, Timeline& timeline) {

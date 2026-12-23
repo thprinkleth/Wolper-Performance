@@ -163,9 +163,6 @@ namespace {
         ClampFrameRateLimit(PerformanceProduct::state.menuFrameRateLimit);
         ClampFrameRateLimit(PerformanceProduct::state.matchFrameRateLimit);
         ClampFrameRateLimit(PerformanceProduct::state.backgroundFrameRateLimit);
-        int positionSmoothing = static_cast<int>(PerformanceProduct::state.positionSmoothing);
-        ReadValue(features, "performancePositionSmoothing", positionSmoothing);
-        PerformanceProduct::state.positionSmoothing = static_cast<PerformanceProduct::Smoothing>(std::clamp(positionSmoothing, 0, 3));
 
         PerformanceProduct::state.opacity = std::clamp(PerformanceProduct::state.opacity, 0.35f, 1.0f);
         PerformanceProduct::state.targetFps = std::clamp(PerformanceProduct::state.targetFps, 30, 500);
@@ -269,7 +266,6 @@ namespace {
         features["performanceMenuFrameRateLimit"] = PerformanceProduct::state.menuFrameRateLimit;
         features["performanceMatchFrameRateLimit"] = PerformanceProduct::state.matchFrameRateLimit;
         features["performanceBackgroundFrameRateLimit"] = PerformanceProduct::state.backgroundFrameRateLimit;
-        features["performancePositionSmoothing"] = static_cast<int>(PerformanceProduct::state.positionSmoothing);
     }
 } // namespace
 

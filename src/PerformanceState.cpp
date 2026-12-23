@@ -2,8 +2,6 @@
 
 #include <algorithm>
 
-#include "Features/PositionSmoothing.h"
-
 namespace PerformanceProduct {
     State state;
 
@@ -111,11 +109,6 @@ namespace PerformanceProduct {
     float HiddenBodyUpdatesPerSecond(const unsigned monitorHertz) {
         constexpr unsigned kFewestUpdates = 120;
         return static_cast<float>((std::max)(monitorHertz, kFewestUpdates));
-    }
-
-    float SmoothingSeconds(const Smoothing smoothing) {
-        constexpr float kShares[] = {1.f, 0.5f, 0.25f, 0.f};
-        return PositionSmoothing::GameSeconds * kShares[static_cast<int>(smoothing)];
     }
 
     BoostProfile SavedBoostProfile(const int value, const BoostProfile retired) {

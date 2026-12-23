@@ -30,7 +30,6 @@
 #include "Features/MoveReplication.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
-#include "Features/PositionSmoothing.h"
 #include "Features/ProcessorHold.h"
 #include "Features/SceneOptimizer.h"
 #include "Features/ScriptCallCache.h"
@@ -121,7 +120,6 @@ namespace {
         InstantAltTab::Update();
         const auto& state = PerformanceProduct::state;
         FrameLimiter::Update(FrameRateLimit(state, update.inGame, update.foreground), boost.lowLatency, state.enabled && state.showGameTime && update.inGame, update.foreground);
-        PositionSmoothing::Update(PerformanceProduct::SmoothingSeconds(state.positionSmoothing), update.matchStarted);
         // Frames held back by the background limit are long on purpose.
         const bool fullSpeed = update.foreground || state.backgroundFrameRateLimit <= 0.0f;
         SlowFrameWatch::Update(fullSpeed && PerformanceMonitor::CountsMatchFrames());

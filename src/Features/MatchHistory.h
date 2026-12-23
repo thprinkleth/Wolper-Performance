@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "src/Overlay/SavedData.h"
 #include "src/PerformanceState.h"
 
 // Every finished match is kept as two JSON files: a small summary that the
@@ -158,6 +159,11 @@ namespace MatchHistory {
     // Render thread. Deletes a saved match's files and removes it from
     // Matches, which invalidates references into it.
     bool Delete(const Record& record);
+    // Any thread. Both wait for the disk: how many matches are saved and what
+    // they take there, and deleting all of them, which returns how many files
+    // are left.
+    SavedData::Amount Saved();
+    std::size_t DeleteAll();
     // Render thread. Reads a saved match's timeline from its file.
     bool LoadTimeline(const Record& record, Timeline& timeline);
 } // namespace MatchHistory
