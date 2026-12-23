@@ -3,21 +3,17 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
-#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
 #include "ext/imgui/imgui.h"
 #include "ext/imgui/imgui_internal.h"
 #include "src/State/OverlayState.h"
-#include "src/Features/MatchHistory.h"
 #include "src/Features/PerformanceMonitor.h"
 #include "src/Game/GameContext.h"
 #include "src/Overlay/OverlayMenuTheme.h"
 #include "src/Overlay/OverlayPlacement.h"
-#include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
 #include "src/PerformanceColors.h"
 #include "src/PerformanceState.h"
@@ -66,19 +62,6 @@ namespace {
     constexpr float kCardGap = 3.0f;
     constexpr float kGraphHeight = 76.0f;
     constexpr float kPanelWidth = 336.0f;
-
-    // The size the panel is being drawn at: whole in the game, smaller in the
-    // menu's preview.
-    float g_scale = 1.0f;
-
-    float Scaled(const float size) {
-        return size * g_scale;
-    }
-
-    // For edges, which stay on whole pixels.
-    float Px(const float size) {
-        return std::round(size * g_scale);
-    }
 
     bool IsCompactSidePosition() {
         if (PerformanceProduct::state.layout != PerformanceProduct::Layout::Compact) return false;
@@ -138,8 +121,7 @@ namespace {
         return std::min(kPanelWidth, viewport->WorkSize.x * 0.28f);
     }
 
-    // Retains each metric's widest value to prevent layout jitter, in font
-    // sizes, since the panel and its preview draw at different ones.
+    // Retains each metric's widest value to prevent layout jitter.
     float StableValueWidth(const char* label, const char* value) {
         struct Slot {
             const char* label;
@@ -147,18 +129,24 @@ namespace {
         };
         static std::array<Slot, 20> slots{};
         static int used = 0;
+        static float slotFontSize = 0.0f;
 
         const float fontSize = ImGui::GetFontSize();
-        const float measured = OverlayMenuTheme::StrongFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, value).x / fontSize;
+        if (fontSize != slotFontSize) {
+            slotFontSize = fontSize;
+            used = 0;
+        }
+
+        const float measured = OverlayMenuTheme::StrongFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, value).x;
         for (int i = 0; i < used; ++i) {
             if (std::strcmp(slots[i].label, label) != 0) continue;
             slots[i].width = std::max(slots[i].width, measured);
-            return std::ceil(slots[i].width * fontSize);
+            return slots[i].width;
         }
         if (used < static_cast<int>(slots.size())) {
             slots[used++] = Slot{label, measured};
         }
-        return std::ceil(measured * fontSize);
+        return measured;
     }
 
     void FormatTime(int seconds, char* output, std::size_t capacity) {
@@ -275,13 +263,13 @@ namespace {
     }
 
     void DrawCompactToken(const Metric& metric, bool& first, ImDrawList* draw) {
-        const float separatorWidth = Px(11.0f);
-        const float labelGap = Px(7.0f);
+        constexpr float separatorWidth = 11.0f;
+        constexpr float labelGap = 7.0f;
         const float height = ImGui::GetTextLineHeight();
         if (!first) {
-            ImGui::SameLine(0.0f, Px(6.0f));
+            ImGui::SameLine(0.0f, 6.0f);
             const ImVec2 separator = ImGui::GetCursorScreenPos();
-            draw->AddCircleFilled(ImVec2(separator.x + separatorWidth * 0.5f, separator.y + height * 0.5f), Scaled(1.7f), ImGui::GetColorU32(Palette::TextFaint), 12);
+            draw->AddCircleFilled(ImVec2(separator.x + separatorWidth * 0.5f, separator.y + height * 0.5f), 1.7f, ImGui::GetColorU32(Palette::TextFaint), 12);
             ImGui::Dummy(ImVec2(separatorWidth, height));
             ImGui::SameLine(0.0f, 0.0f);
         }
@@ -333,7 +321,7 @@ namespace {
     }
 
     void DrawSectionTitle(const char* title) {
-        ImGui::PushFont(nullptr, Scaled(kSectionFontSize));
+        ImGui::PushFont(nullptr, kSectionFontSize);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kDim));
         ImGui::TextUnformatted(title);
         ImGui::PopStyleColor();
@@ -346,7 +334,7 @@ namespace {
         if (count == 0) return;
 
         constexpr ImGuiTableFlags flags = ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX;
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(Scaled(kCardGap), Scaled(kCardGap)));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(kCardGap, kCardGap));
         if (!ImGui::BeginTable("##performanceMetricGrid", kMetricColumns, flags)) {
             ImGui::PopStyleVar();
             return;
@@ -356,17 +344,16 @@ namespace {
             ImGui::PushID(i);
             const ImVec2 start = ImGui::GetCursorScreenPos();
             const float width = ImGui::GetContentRegionAvail().x;
-            const float height = Px(kCardHeight);
-            ImGui::GetWindowDrawList()->AddRectFilled(start, ImVec2(start.x + width, start.y + height), ImGui::GetColorU32(kCard), Scaled(kCardRounding));
-            ImGui::PushFont(nullptr, Scaled(kCardLabelFontSize));
-            ImGui::SetCursorScreenPos(ImVec2(start.x + Px(kCardPadding), start.y + Px(6.0f)));
+            ImGui::GetWindowDrawList()->AddRectFilled(start, ImVec2(start.x + width, start.y + kCardHeight), ImGui::GetColorU32(kCard), kCardRounding);
+            ImGui::PushFont(nullptr, kCardLabelFontSize);
+            ImGui::SetCursorScreenPos(ImVec2(start.x + kCardPadding, start.y + 6.0f));
             ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "%s", metrics[i].label);
             ImGui::PopFont();
-            ImGui::PushFont(OverlayMenuTheme::StrongFont(), Scaled(kCardValueFontSize));
-            ImGui::SetCursorScreenPos(ImVec2(start.x + Px(kCardPadding), start.y + Px(22.0f)));
+            ImGui::PushFont(OverlayMenuTheme::StrongFont(), kCardValueFontSize);
+            ImGui::SetCursorScreenPos(ImVec2(start.x + kCardPadding, start.y + 22.0f));
             ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(metrics[i].color), "%s", metrics[i].value);
             ImGui::PopFont();
-            ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + height));
+            ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + kCardHeight));
             ImGui::Dummy(ImVec2(width, 0.0f));
             ImGui::PopID();
         }
@@ -380,10 +367,10 @@ namespace {
         const ImVec2 minimum = ImGui::GetItemRectMin();
         const ImVec2 maximum = ImGui::GetItemRectMax();
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        draw->AddRectFilled(minimum, maximum, ImGui::GetColorU32(kCard), Scaled(kCardRounding));
+        draw->AddRectFilled(minimum, maximum, ImGui::GetColorU32(kCard), kCardRounding);
 
-        const float inset = Px(kCardPadding);
-        const ImVec2 graphMinimum(minimum.x + inset, minimum.y + Px(24.0f));
+        const float inset = kCardPadding;
+        const ImVec2 graphMinimum(minimum.x + inset, minimum.y + 24.0f);
         const ImVec2 graphMaximum(maximum.x - inset, maximum.y - inset);
         draw->PushClipRect(graphMinimum, graphMaximum, true);
 
@@ -419,8 +406,8 @@ namespace {
         }
         draw->PopClipRect();
 
-        ImGui::PushFont(nullptr, Scaled(kGraphLabelFontSize));
-        const float labelY = minimum.y + Px(6.0f);
+        ImGui::PushFont(nullptr, kGraphLabelFontSize);
+        const float labelY = minimum.y + 6.0f;
         draw->AddText(ImVec2(minimum.x + inset, labelY), ImGui::GetColorU32(kDim), "Frame time, last 12 s");
         char scaleText[24];
         std::snprintf(scaleText, sizeof(scaleText), "%.0f ms", maximumMs);
@@ -455,7 +442,7 @@ namespace {
         const float regionMinimum = ImGui::GetWindowContentRegionMin().x;
         const float regionMaximum = ImGui::GetWindowContentRegionMax().x;
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kDim), "%s", label);
-        if (labelWidth + valueWidth + Px(16.0f) <= available) {
+        if (labelWidth + valueWidth + 16.0f <= available) {
             ImGui::SameLine();
         }
         ImGui::SetCursorPosX(std::max(regionMinimum, regionMaximum - valueWidth));
@@ -464,10 +451,10 @@ namespace {
 
     void DrawExpanded(const PerformanceMonitor::Snapshot& snapshot) {
         const ImVec2 headerStart = ImGui::GetCursorScreenPos();
-        ImGui::PushFont(OverlayMenuTheme::StrongFont(), Scaled(kHeaderFontSize));
+        ImGui::PushFont(OverlayMenuTheme::StrongFont(), kHeaderFontSize);
         ImGui::TextUnformatted("Performance");
         ImGui::PopFont();
-        ImGui::PushFont(nullptr, Scaled(kHeaderFontSize));
+        ImGui::PushFont(nullptr, kHeaderFontSize);
 
         if (PerformanceProduct::state.showMatchTime) {
             char time[16];
@@ -475,7 +462,7 @@ namespace {
             char headerValue[48]{};
             std::snprintf(headerValue, sizeof(headerValue), "Match %s", time);
             const float width = ImGui::CalcTextSize(headerValue).x;
-            ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - width, headerStart.y), ImGui::GetColorU32(kDim), headerValue);
+            ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - ImGui::GetStyle().WindowPadding.x - width, headerStart.y), ImGui::GetColorU32(kDim), headerValue);
         }
         ImGui::PopFont();
 
@@ -483,14 +470,14 @@ namespace {
         DrawMetricGrid(snapshot);
 
         if (PerformanceProduct::state.showGraph) {
-            ImGui::Dummy(ImVec2(0.0f, Px(2.0f)));
-            DrawGraph(snapshot, Px(kGraphHeight));
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            DrawGraph(snapshot, kGraphHeight);
         }
 
-        ImGui::PushFont(nullptr, Scaled(kDetailFontSize));
+        ImGui::PushFont(nullptr, kDetailFontSize);
         char value[160];
         if (PerformanceProduct::state.showPingStats || PerformanceProduct::state.showHitches) {
-            ImGui::Dummy(ImVec2(0.0f, Px(2.0f)));
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
             DrawSectionTitle("Session");
         }
         if (PerformanceProduct::state.showPingStats) {
@@ -502,7 +489,7 @@ namespace {
             DrawDetailRow("Spikes", value, HitchColor(snapshot.hitch33Count));
         }
         if (PerformanceProduct::state.showCpu || PerformanceProduct::state.showMemory || PerformanceProduct::state.showVram || PerformanceProduct::state.showGpu || PerformanceProduct::state.showDisplay) {
-            ImGui::Dummy(ImVec2(0.0f, Px(2.0f)));
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
             DrawSectionTitle("System");
         }
         if (PerformanceProduct::state.showCpu) {
@@ -519,7 +506,7 @@ namespace {
         }
         if (PerformanceProduct::state.showGpu && !snapshot.gpuName.empty()) {
             char elided[72];
-            const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("GPU").x - Px(16.0f);
+            const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("GPU").x - 16.0f;
             DrawDetailRow("GPU", ElideToWidth(snapshot.gpuName.c_str(), room, elided, sizeof(elided)), kText);
         }
         if (PerformanceProduct::state.showDisplay) {
@@ -533,141 +520,7 @@ namespace {
         ImGui::PopFont();
     }
 
-    void DrawPanel(const PerformanceMonitor::Snapshot& snapshot) {
-        if (PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact) {
-            DrawCompact(snapshot);
-        } else {
-            DrawExpanded(snapshot);
-        }
-    }
-
-    ImVec2 PanelPadding() {
-        return PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact ? ImVec2(Px(12.0f), Px(8.0f)) : ImVec2(Px(12.0f), Px(10.0f));
-    }
-
-    ImVec2 PanelSpacing() {
-        const ImVec2 menu = ImGui::GetStyle().ItemSpacing;
-        return PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact ? ImVec2(Scaled(menu.x), Scaled(menu.y)) : ImVec2(Px(6.0f), Px(4.0f));
-    }
-
-    constexpr float kScreenMargin = 9.0f;
-
-    // What the panel shows while the player sets it up: the running match, or
-    // outside one the numbers of the last saved match.
-    PerformanceMonitor::Snapshot SetupNumbers() {
-        PerformanceMonitor::Snapshot shown = PerformanceMonitor::GetSnapshot();
-        const std::vector<MatchHistory::Record>& matches = MatchHistory::Matches();
-        if (shown.matchActive || matches.empty()) return shown;
-        const MatchHistory::Record& last = matches.back();
-        shown.currentFps = last.averageFps;
-        shown.rollingTenSecondAverageFps = last.averageFps;
-        shown.frameTimeMs = last.averageFps > 0.0 ? 1000.0 / last.averageFps : 0.0;
-        shown.averageFps = last.averageFps;
-        shown.highestFps = last.highestFps;
-        shown.onePercentLow = last.onePercentLow;
-        shown.pointOnePercentLow = last.pointOnePercentLow;
-        shown.worstFrameMs = last.worstFrameMs;
-        shown.stabilityPercent = last.stabilityPercent;
-        shown.sampledFrames = last.frames;
-        shown.hitch33Count = last.hitch33Count;
-        shown.hitch50Count = last.hitch50Count;
-        shown.hitch100Count = last.hitch100Count;
-        shown.currentPingMs = static_cast<int>(std::lround(last.averagePingMs));
-        shown.averagePingMs = last.averagePingMs;
-        shown.pingJitterMs = last.pingJitterMs;
-        shown.p95PingMs = last.p95PingMs;
-        shown.matchSeconds = last.matchSeconds;
-        return shown;
-    }
 } // namespace
-
-ImVec2 PerformancePanelAnchor(const PerformanceProduct::Position position) {
-    using PerformanceProduct::Position;
-    switch (position) {
-        case Position::TopMiddle:
-            return ImVec2(0.5f, 0.0f);
-        case Position::TopRight:
-            return ImVec2(1.0f, 0.0f);
-        case Position::LeftMiddle:
-            return ImVec2(0.0f, 0.5f);
-        case Position::RightMiddle:
-            return ImVec2(1.0f, 0.5f);
-        case Position::BottomLeft:
-            return ImVec2(0.0f, 1.0f);
-        case Position::BottomMiddle:
-            return ImVec2(0.5f, 1.0f);
-        case Position::BottomRight:
-            return ImVec2(1.0f, 1.0f);
-        case Position::Custom:
-            return ImVec2(0.5f, 0.5f);
-        case Position::TopLeft:
-        default:
-            return ImVec2(0.0f, 0.0f);
-    }
-}
-
-PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum) {
-    const PerformanceProduct::State& state = PerformanceProduct::state;
-    const bool compact = state.layout == PerformanceProduct::Layout::Compact;
-    const bool turned = IsCompactSidePosition();
-    const ImVec2 screen = screenMaximum - screenMinimum;
-    const float scale = screen.x / (std::max)(1.0f, ImGui::GetIO().DisplaySize.x);
-    const ImVec2 margin(kScreenMargin * scale, kScreenMargin * scale);
-    // The panel's size when it was last drawn, and the scale it had.
-    static ImVec2 size;
-    static float sizeScale = 0.0f;
-    static bool sizeIsCompact = false;
-    if (sizeScale <= 0.0f || sizeIsCompact != compact) {
-        size = compact ? ImVec2(220.0f, 34.0f) : ImVec2(kPanelWidth, 240.0f);
-        sizeScale = 1.0f;
-    }
-    size *= scale / sizeScale;
-    sizeScale = scale;
-    sizeIsCompact = compact;
-    const ImVec2 half = (turned ? ImVec2(size.y, size.x) : size) * 0.5f;
-
-    ImVec2 center;
-    if (state.position == PerformanceProduct::Position::Custom) {
-        center = screenMinimum + ImVec2(state.customSpot.x, state.customSpot.y) * screen;
-    } else {
-        const ImVec2 anchor = PerformancePanelAnchor(state.position);
-        center = screenMinimum + half + margin + (screen - half * 2.0f - margin * 2.0f) * anchor;
-    }
-    center = ImMax(screenMinimum + half + margin, ImMin(center, screenMaximum - half - margin));
-
-    // A turned panel is laid out level in the middle of the screen, where
-    // nothing clips it, and then turned into its place.
-    const ImVec2 layoutCenter = turned ? (screenMinimum + screenMaximum) * 0.5f : center;
-    g_scale = scale;
-    const ImVec2 cursor = ImGui::GetCursorScreenPos();
-    ImGui::SetCursorScreenPos(ImFloor(layoutCenter - size * 0.5f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, PanelPadding());
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, PanelSpacing());
-    ImGui::PushFont(nullptr, Scaled(ImGui::GetStyle().FontSizeBase));
-    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
-    const ImGuiChildFlags fitting = ImGuiChildFlags_AutoResizeY | (compact ? ImGuiChildFlags_AutoResizeX : 0);
-    ImGui::BeginChild("##performancePanelPreview", ImVec2(compact ? 0.0f : Px(kPanelWidth), 0.0f), fitting | ImGuiChildFlags_AlwaysUseWindowPadding, flags);
-    ImGuiWindow* window = ImGui::GetCurrentWindow();
-    // PushHudStyle's surface. ImGui would draw a child's own under what the
-    // page draws after it, and leave it level when the panel turns.
-    const float rounding = Scaled(OverlayMenuTheme::Metrics::WindowRounding);
-    const ImVec2 edge(0.5f, 0.5f);
-    window->DrawList->PushClipRect(window->OuterRectClipped.Min, window->OuterRectClipped.Max);
-    window->DrawList->AddRectFilled(window->Pos, window->Pos + window->Size, ImGui::GetColorU32(Palette::WindowBg, UiColor::Clamp01(state.opacity)), rounding);
-    window->DrawList->AddRect(window->Pos + edge, window->Pos + window->Size - edge, ImGui::GetColorU32(IM_COL32(255, 255, 255, 26)), rounding);
-    window->DrawList->PopClipRect();
-    DrawPanel(SetupNumbers());
-    size = window->DC.CursorMaxPos + window->WindowPadding - window->Pos;
-    if (!compact) size.x = Px(kPanelWidth);
-    ImGui::EndChild();
-    ImGui::PopFont();
-    ImGui::PopStyleVar(2);
-    ImGui::SetCursorScreenPos(cursor);
-    g_scale = 1.0f;
-
-    if (turned) RotateCompactSideOverlay(window, screenMinimum, screen, margin.x);
-    return {center - half, center + half};
-}
 
 bool ShouldRenderPerformanceOverlay() {
     if (g_mover.IsActive()) return true;
@@ -695,30 +548,69 @@ void RenderPerformanceOverlay() {
         return;
     }
 
+    const auto& snapshot = PerformanceMonitor::GetSnapshot();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 workPosition = viewport->WorkPos;
     const ImVec2 workSize = viewport->WorkSize;
-    constexpr float margin = kScreenMargin;
+    constexpr float margin = 9.0f;
 
-    const ImVec2 anchor = PerformancePanelAnchor(PerformanceProduct::state.position);
-    ImVec2 position = workPosition + ImVec2(margin, margin) + (workSize - ImVec2(margin, margin) * 2.0f) * anchor;
-    if (PerformanceProduct::state.position == PerformanceProduct::Position::Custom) position = OverlayPlacement::Center(PerformanceProduct::state.customSpot, g_panelSize);
-    ImGui::SetNextWindowPos(position, ImGuiCond_Always, anchor);
-    if (PerformanceProduct::state.layout != PerformanceProduct::Layout::Compact) {
+    ImVec2 position(workPosition.x + margin, workPosition.y + margin);
+    ImVec2 pivot(0.0f, 0.0f);
+    switch (PerformanceProduct::state.position) {
+        case PerformanceProduct::Position::Custom:
+            position = OverlayPlacement::Center(PerformanceProduct::state.customSpot, g_panelSize);
+            pivot = ImVec2(0.5f, 0.5f);
+            break;
+        case PerformanceProduct::Position::TopMiddle:
+            position.x = workPosition.x + workSize.x * 0.5f;
+            pivot.x = 0.5f;
+            break;
+        case PerformanceProduct::Position::TopRight:
+            position.x = workPosition.x + workSize.x - margin;
+            pivot.x = 1.0f;
+            break;
+        case PerformanceProduct::Position::LeftMiddle:
+            position.y = workPosition.y + workSize.y * 0.5f;
+            pivot.y = 0.5f;
+            break;
+        case PerformanceProduct::Position::RightMiddle:
+            position = ImVec2(workPosition.x + workSize.x - margin, workPosition.y + workSize.y * 0.5f);
+            pivot = ImVec2(1.0f, 0.5f);
+            break;
+        case PerformanceProduct::Position::BottomLeft:
+            position.y = workPosition.y + workSize.y - margin;
+            pivot.y = 1.0f;
+            break;
+        case PerformanceProduct::Position::BottomMiddle:
+            position = ImVec2(workPosition.x + workSize.x * 0.5f, workPosition.y + workSize.y - margin);
+            pivot = ImVec2(0.5f, 1.0f);
+            break;
+        case PerformanceProduct::Position::BottomRight:
+            position = ImVec2(workPosition.x + workSize.x - margin, workPosition.y + workSize.y - margin);
+            pivot = ImVec2(1.0f, 1.0f);
+            break;
+        case PerformanceProduct::Position::TopLeft:
+        default:
+            break;
+    }
+
+    ImGui::SetNextWindowPos(position, ImGuiCond_Always, pivot);
+    const bool compact = PerformanceProduct::state.layout == PerformanceProduct::Layout::Compact;
+    if (!compact) {
         const float panelWidth = ExpandedPanelWidth();
         ImGui::SetNextWindowSizeConstraints(ImVec2(panelWidth, 0.0f), ImVec2(panelWidth, workSize.y - margin * 2.0f));
     }
-    UiWidgets::PushHudStyle("WolperPerformanceOverlay", PerformanceProduct::state.opacity, PanelPadding());
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, PanelSpacing());
+    UiWidgets::PushHudStyle("WolperPerformanceOverlay", PerformanceProduct::state.opacity, compact ? ImVec2(12.0f, 8.0f) : ImVec2(12.0f, 10.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, compact ? ImGui::GetStyle().ItemSpacing : ImVec2(6.0f, 4.0f));
 
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing;
     ImGuiWindow* overlayWindow = nullptr;
     if (ImGui::Begin("##WolperPerformanceOverlay", nullptr, flags)) {
         overlayWindow = ImGui::GetCurrentWindow();
-        if (moving) {
-            DrawPanel(SetupNumbers());
+        if (compact) {
+            DrawCompact(snapshot);
         } else {
-            DrawPanel(PerformanceMonitor::GetSnapshot());
+            DrawExpanded(snapshot);
         }
     }
     ImGui::End();

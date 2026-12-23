@@ -4,9 +4,9 @@
 #include "src/Overlay/OverlayMenuTheme.h"
 #include "src/PerformanceState.h"
 
-// What colours mean in this product, the same in the in-game panel, on the
-// Boost view, and in the history: a number is good, middling, or bad, and
-// each Boost profile has a colour of its own.
+// What colours mean in this product, the same in the in-game panel and in the
+// history: a number is good, middling, or bad, and each Boost profile has a
+// colour of its own.
 namespace PerformanceColors {
     namespace Palette = OverlayMenuTheme::Palette;
 

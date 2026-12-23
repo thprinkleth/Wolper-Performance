@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ext/imgui/imgui.h"
+#include "ext/imgui/imgui_internal.h"
 #include "Features/MatchHistory.h"
 #include "src/Game/MapNames.h"
 #include "src/Overlay/ChampionPortraits.h"
@@ -207,7 +208,71 @@ namespace {
         return 10.0 * magnitude;
     }
 
-    // ---- Every match ----------------------------------------------------
+    // ---- Layout ----------------------------------------------------------
+
+    // How tall content that starts here can be for the page to end above the
+    // dock without scrolling.
+    float PageRoom() {
+        const ImGuiStyle& style = ImGui::GetStyle();
+        return std::max(0.0f, std::floor(ImGui::GetWindowHeight() - style.WindowPadding.y - OverlayMenuTheme::Metrics::PageBottomSpacing - style.ItemSpacing.y - ImGui::GetCursorPosY()));
+    }
+
+    // The columns the page has room for, four at most.
+    struct Grid {
+        int columns = 1;
+        float column = 0.0f;
+        float gap = 0.0f;
+    };
+
+    Grid PageGrid() {
+        const float font = ImGui::GetFontSize();
+        const float narrowest = font * 18.5f;
+        const float available = ImGui::GetContentRegionAvail().x;
+        Grid grid;
+        grid.gap = std::round(font * 1.4f);
+        grid.columns = std::clamp(static_cast<int>((available + grid.gap) / (narrowest + grid.gap)), 1, 4);
+        grid.column = std::floor((available - grid.gap * static_cast<float>(grid.columns - 1)) / static_cast<float>(grid.columns));
+        return grid;
+    }
+
+    // Lays out what is drawn while it exists in `width` from `position` on,
+    // as if the page were that narrow, and leaves the cursor at `position`.
+    class Region {
+    public:
+        Region(const ImVec2 position, const float width) : m_window(ImGui::GetCurrentWindow()), m_position(position), m_indent(m_window->DC.Indent.x), m_contentRight(m_window->ContentRegionRect.Max.x), m_workRight(m_window->WorkRect.Max.x) {
+            m_window->DC.Indent.x = position.x - m_window->Pos.x - m_window->DC.ColumnsOffset.x;
+            m_window->ContentRegionRect.Max.x = position.x + width;
+            m_window->WorkRect.Max.x = position.x + width;
+            ImGui::SetCursorScreenPos(position);
+        }
+        ~Region() {
+            m_window->DC.Indent.x = m_indent;
+            m_window->ContentRegionRect.Max.x = m_contentRight;
+            m_window->WorkRect.Max.x = m_workRight;
+            ImGui::SetCursorScreenPos(m_position);
+        }
+        Region(const Region&) = delete;
+        Region& operator=(const Region&) = delete;
+
+        // Where what is drawn so far ends on screen.
+        float Bottom() const {
+            return ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y;
+        }
+
+    private:
+        ImGuiWindow* m_window;
+        ImVec2 m_position;
+        float m_indent;
+        float m_contentRight;
+        float m_workRight;
+    };
+
+    void GroupTitle(const char* text) {
+        UiWidgets::SubHeader(text);
+        ImGui::Spacing();
+    }
+
+    // ---- Every match -----------------------------------------------------
 
     // Each match owns one column, oldest on the left. Those in view are a
     // stretch of all of them, and lie between two places while it glides.
@@ -256,25 +321,26 @@ namespace {
     // side.
     void GraphChoices(const std::size_t total, const std::size_t selected) {
         PerformanceProduct::State& state = PerformanceProduct::state;
-        const char* metrics[IM_ARRAYSIZE(kMetrics)];
+        UiWidgets::Segment metrics[IM_ARRAYSIZE(kMetrics)];
         for (int i = 0; i < IM_ARRAYSIZE(kMetrics); ++i)
-            metrics[i] = kMetrics[i].name;
+            metrics[i].label = kMetrics[i].name;
         char all[24];
         std::snprintf(all, sizeof(all), "All %zu", total);
-        const char* const kRanges[] = {"30 matches", "100 matches", all};
+        const UiWidgets::Segment ranges[] = {{"30 matches"}, {"100 matches"}, {all}};
 
         const float available = ImGui::GetContentRegionAvail().x;
         const float left = ImGui::GetCursorPosX();
+        const float metricWidth = UiWidgets::SegmentedWidth(metrics, IM_ARRAYSIZE(metrics));
         int metric = static_cast<int>(state.historyMetric);
-        if (UiWidgets::RingWords("historyMetric", metrics, IM_ARRAYSIZE(metrics), &metric)) state.historyMetric = static_cast<HistoryMetric>(metric);
+        if (UiWidgets::Segmented("historyMetric", metrics, IM_ARRAYSIZE(metrics), &metric, std::min(metricWidth, available))) state.historyMetric = static_cast<HistoryMetric>(metric);
         if (total <= 30) return;
-        const float rangeWidth = UiWidgets::RingWordsWidth(kRanges, IM_ARRAYSIZE(kRanges));
-        if (UiWidgets::RingWordsWidth(metrics, IM_ARRAYSIZE(metrics)) + ImGui::GetFontSize() * 2.0f + rangeWidth <= available) {
+        const float rangeWidth = UiWidgets::SegmentedWidth(ranges, IM_ARRAYSIZE(ranges));
+        if (metricWidth + ImGui::GetFontSize() + rangeWidth <= available) {
             ImGui::SameLine();
             ImGui::SetCursorPosX(left + available - rangeWidth);
         }
         int range = static_cast<int>(state.historyRange);
-        if (!UiWidgets::RingWords("historyRange", kRanges, IM_ARRAYSIZE(kRanges), &range)) return;
+        if (!UiWidgets::Segmented("historyRange", ranges, IM_ARRAYSIZE(ranges), &range, std::min(rangeWidth, available))) return;
         state.historyRange = static_cast<HistoryRange>(range);
         BringIntoView(selected, total);
         g_newer = g_newerTarget;
@@ -305,6 +371,20 @@ namespace {
         if (!error) ShellExecuteW(nullptr, L"open", directory.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
+    void HistoryActions() {
+        if (UiWidgets::SmallButton("Open folder")) OpenFolder();
+        ImGui::SameLine();
+        if (UiWidgets::SmallButton("Refresh")) MatchHistory::Reload();
+    }
+
+    void UnreadableNote() {
+        const std::size_t unreadable = MatchHistory::Unreadable();
+        if (unreadable == 0) return;
+        char note[64];
+        std::snprintf(note, sizeof(note), "%zu %s could not be read", unreadable, unreadable == 1 ? "file" : "files");
+        UiWidgets::StatusLine(Tone::Warning, note);
+    }
+
     // Names the colours of the Boost profiles the saved matches ran on and,
     // for FPS, the marks of the lows. What to do with the matches' files
     // stands at the line's end; names it leaves no room for go under it.
@@ -313,8 +393,9 @@ namespace {
         const float gap = std::round(smallSize * 0.45f);
         const float between = std::round(smallSize * 1.2f);
         const float swatch = std::round(smallSize * 0.62f);
-        const float lineHeight = UiWidgets::TitleLineHeight();
-        const float buttonsWidth = UiWidgets::SmallButtonWidth("Open folder") + ImGui::GetStyle().ItemSpacing.x + UiWidgets::SmallButtonWidth("Refresh");
+        const ImVec2 openSize = UiWidgets::SmallButtonSize("Open folder");
+        const float lineHeight = openSize.y;
+        const float buttonsWidth = openSize.x + ImGui::GetStyle().ItemSpacing.x + UiWidgets::SmallButtonSize("Refresh").x;
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x;
         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -342,17 +423,10 @@ namespace {
         }
 
         ImGui::SetCursorScreenPos(ImVec2(origin.x + width - buttonsWidth, origin.y));
-        if (UiWidgets::SmallButton("Open folder")) OpenFolder();
-        ImGui::SameLine();
-        if (UiWidgets::SmallButton("Refresh")) MatchHistory::Reload();
+        HistoryActions();
         ImGui::SetCursorScreenPos(origin);
         ImGui::Dummy(ImVec2(width, top + lineHeight - origin.y));
-
-        const std::size_t unreadable = MatchHistory::Unreadable();
-        if (unreadable == 0) return;
-        char note[64];
-        std::snprintf(note, sizeof(note), "%zu %s could not be read", unreadable, unreadable == 1 ? "file" : "files");
-        UiWidgets::StatusLine(Tone::Warning, note);
+        UnreadableNote();
     }
 
     // The date under the first match of each day, where there is room. The
@@ -511,7 +585,7 @@ namespace {
         const bool fps = PerformanceProduct::state.historyMetric == HistoryMetric::Fps;
         const float font = ImGui::GetFontSize();
         const float smallSize = SmallFontSize();
-        const float barsHeight = std::round(std::clamp(UiWidgets::PageRoom() * 0.21f, font * 6.0f, font * 12.0f));
+        const float barsHeight = std::round(std::clamp(PageRoom() * 0.18f, font * 6.0f, font * 12.0f));
         const std::size_t total = matches.size();
         GraphChoices(total, selected);
         ImGui::Spacing();
@@ -859,7 +933,7 @@ namespace {
             ++count;
         }
 
-        UiWidgets::TitleLine("What slowed frames down");
+        GroupTitle("What slowed frames down");
         const float font = ImGui::GetFontSize();
         const float smallSize = SmallFontSize();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -1084,7 +1158,7 @@ namespace {
         const bool custom = r.boostProfile == BoostProfile::Custom;
         const float smallSize = SmallFontSize();
         const float indent = CauseIndent();
-        UiWidgets::TitleLine("Boost options");
+        GroupTitle("Boost options");
 
         ImDrawList* draw = ImGui::GetWindowDrawList();
         const auto wrapped = [smallSize](const char* text, const ImU32 color) {
@@ -1666,30 +1740,37 @@ namespace {
         const float mainWidth = width - sideWidth - gap;
         const HeadingLayout layout = LayOutHeading();
 
-        UiWidgets::BeginRegion(origin, mainWidth);
-        const std::vector<Figure> rates = RateFigures(r);
-        const float ratesWidth = std::round(font * 6.4f) * static_cast<float>(rates.size());
-        const float ratesLeft = origin.x + mainWidth - ratesWidth;
-        MatchHeading(r, origin, ratesLeft - font);
-        UiWidgets::BeginRegion(ImVec2(ratesLeft, origin.y + layout.valueTop + std::round((layout.valueSize - FigureSize()) * kBaseline)), ratesWidth);
-        DrawFigures(rates, static_cast<int>(rates.size()));
-        UiWidgets::EndRegion();
-        ImGui::SetCursorScreenPos(origin);
-        ImGui::Dummy(ImVec2(mainWidth, layout.height));
-        DeleteFailure(r);
-        TimelineBlock(r, origin.y + height);
-        const float mainBottom = UiWidgets::EndRegion();
+        float bottom = origin.y;
+        {
+            const Region main(origin, mainWidth);
+            const std::vector<Figure> rates = RateFigures(r);
+            const float ratesWidth = std::round(font * 6.4f) * static_cast<float>(rates.size());
+            const float ratesLeft = origin.x + mainWidth - ratesWidth;
+            MatchHeading(r, origin, ratesLeft - font);
+            {
+                const Region beside(ImVec2(ratesLeft, origin.y + layout.valueTop + std::round((layout.valueSize - FigureSize()) * kBaseline)), ratesWidth);
+                DrawFigures(rates, static_cast<int>(rates.size()));
+            }
+            ImGui::SetCursorScreenPos(origin);
+            ImGui::Dummy(ImVec2(mainWidth, layout.height));
+            DeleteFailure(r);
+            TimelineBlock(r, origin.y + height);
+            bottom = main.Bottom();
+        }
 
         const float sideLeft = origin.x + mainWidth + gap;
         const ImVec2 picture(sideWidth, std::round(std::min(sideWidth * 0.54f, height - font * 10.5f)));
-        UiWidgets::BeginRegion(ImVec2(sideLeft, origin.y), sideWidth);
-        const bool deleteMatch = MatchPicture(r, ImVec2(sideLeft, origin.y), picture);
-        ImGui::SetCursorScreenPos(ImVec2(sideLeft, origin.y + picture.y + std::round(font * 0.9f)));
-        DrawFigures(OtherFigures(r), 3);
-        const float sideBottom = UiWidgets::EndRegion();
+        bool deleteMatch = false;
+        {
+            const Region side(ImVec2(sideLeft, origin.y), sideWidth);
+            deleteMatch = MatchPicture(r, ImVec2(sideLeft, origin.y), picture);
+            ImGui::SetCursorScreenPos(ImVec2(sideLeft, origin.y + picture.y + std::round(font * 0.9f)));
+            DrawFigures(OtherFigures(r), 3);
+            bottom = std::max(bottom, side.Bottom());
+        }
 
         ImGui::SetCursorScreenPos(origin);
-        ImGui::Dummy(ImVec2(width, std::max(mainBottom, sideBottom) - origin.y));
+        ImGui::Dummy(ImVec2(width, bottom - origin.y));
         return deleteMatch;
     }
 
@@ -1738,9 +1819,10 @@ namespace {
             UiWidgets::StatusLine(Tone::Neutral, "Reading saved matches", nullptr, true);
             return;
         }
-        char body[160] = "Every match you finish shows up here. Short matches and the shooting range are skipped.";
-        if (const std::size_t unreadable = MatchHistory::Unreadable()) std::snprintf(body, sizeof(body), "%zu saved %s could not be read.", unreadable, unreadable == 1 ? "file" : "files");
-        if (UiWidgets::EmptyState("No saved matches yet", body, "Open folder")) OpenFolder();
+        UiWidgets::Notice(Tone::Neutral, "No saved matches yet", "Every match you finish shows up here. Short matches and the shooting range are skipped.");
+        ImGui::Spacing();
+        HistoryActions();
+        UnreadableNote();
     }
 } // namespace
 
@@ -1762,25 +1844,29 @@ namespace PerformanceHistoryUi {
 
         // The chosen match and beside it what its figures come from, which
         // goes under it on a page of fewer than three columns.
-        const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        const Grid grid = PageGrid();
         const Record& r = matches[selected];
         const float width = ImGui::GetContentRegionAvail().x;
         const bool causes = HasCauses(r);
         const bool causesBeside = causes && grid.columns >= 3;
-        const float detailWidth = causesBeside ? grid.Span(grid.columns - 1) : width;
+        const float detailWidth = causesBeside ? width - grid.column - grid.gap : width;
 
         // Both end above the dock. The heights come from the page alone: one
         // read back from what was drawn is a frame old, and a graph that
         // fills the rest would chase it.
-        const float room = std::max(font * 22.0f, UiWidgets::PageRoom());
+        const float room = std::max(font * 20.0f, PageRoom());
         const ImVec2 origin = ImGui::GetCursorScreenPos();
-        UiWidgets::BeginRegion(origin, detailWidth);
-        const bool deleteMatch = grid.columns == 4 ? WideDetail(r, room, grid.column, grid.gap) : NarrowDetail(r, room);
-        if (causes && !causesBeside) {
-            ImGui::Dummy(ImVec2(0.0f, std::round(font * 0.6f)));
-            MatchCauses(r);
+        float bottom = origin.y + room;
+        bool deleteMatch = false;
+        {
+            const Region detail(origin, detailWidth);
+            deleteMatch = grid.columns == 4 ? WideDetail(r, room, grid.column, grid.gap) : NarrowDetail(r, room);
+            if (causes && !causesBeside) {
+                ImGui::Dummy(ImVec2(0.0f, std::round(font * 0.6f)));
+                MatchCauses(r);
+            }
+            bottom = std::max(bottom, detail.Bottom());
         }
-        const float bottom = std::max(origin.y + room, UiWidgets::EndRegion());
         if (causesBeside) {
             ImGui::SetCursorScreenPos(ImVec2(origin.x + detailWidth + grid.gap, origin.y));
             CausesColumn(r, ImVec2(grid.column, bottom - origin.y));

@@ -1,23 +1,7 @@
 #pragma once
 
-#include "ext/imgui/imgui.h"
-#include "src/PerformanceState.h"
-
 bool ShouldRenderPerformanceOverlay();
 void RenderPerformanceOverlay();
-
-// The share of the screen's width and height a preset spot holds the panel at,
-// anchored at the same share of the panel.
-ImVec2 PerformancePanelAnchor(PerformanceProduct::Position position);
-
-struct PerformancePanelRect {
-    ImVec2 minimum;
-    ImVec2 maximum;
-};
-
-// Draws the panel at its place on a small picture of the screen, inside the
-// current window and to the picture's scale. It takes no input.
-PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum);
 
 // Lets the player drag the panel to a custom spot. The caller closes the menu.
 void BeginPerformancePanelMove();
