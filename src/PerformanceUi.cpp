@@ -1898,8 +1898,8 @@ namespace {
     }
 
     // The profiles beside what is known about the PC, then every option as
-    // the profile sets it. What has no room beside the profiles follows the
-    // options.
+    // the profile sets it. What has no room beside the profiles comes third,
+    // which with three columns is right under the PC.
     void RenderBoostView() {
         RefreshBoostEstimate();
         const UiWidgets::Grid grid = UiWidgets::PageGrid();
@@ -1920,6 +1920,8 @@ namespace {
         UiWidgets::BeginGroups();
         EngineOptionRings();
         CoreOptionRings();
+        if (!pcBeside) YourPc();
+        if (!suggestionsBeside) Suggestions();
         WindowsOptionRings();
         CharacterOptionRings();
         HudOptionRings();
@@ -1927,8 +1929,6 @@ namespace {
         MemoryOptionRings();
         DisplayOptionRings();
         FrameRateLimitRings();
-        if (!pcBeside) YourPc();
-        if (!suggestionsBeside) Suggestions();
         UiWidgets::EndGroups();
     }
 
