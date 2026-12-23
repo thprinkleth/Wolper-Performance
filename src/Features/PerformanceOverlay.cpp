@@ -7,10 +7,12 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "ext/imgui/imgui.h"
 #include "ext/imgui/imgui_internal.h"
 #include "src/State/OverlayState.h"
+#include "src/Features/MatchHistory.h"
 #include "src/Features/PerformanceMonitor.h"
 #include "src/Game/GameContext.h"
 #include "src/Overlay/OverlayMenuTheme.h"
@@ -566,6 +568,34 @@ namespace {
     }
 
     constexpr float kScreenMargin = 9.0f;
+
+    // What the panel shows while the player sets it up: the running match, or
+    // outside one the numbers of the last saved match.
+    PerformanceMonitor::Snapshot SetupNumbers() {
+        PerformanceMonitor::Snapshot shown = PerformanceMonitor::GetSnapshot();
+        const std::vector<MatchHistory::Record>& matches = MatchHistory::Matches();
+        if (shown.matchActive || matches.empty()) return shown;
+        const MatchHistory::Record& last = matches.back();
+        shown.currentFps = last.averageFps;
+        shown.rollingTenSecondAverageFps = last.averageFps;
+        shown.frameTimeMs = last.averageFps > 0.0 ? 1000.0 / last.averageFps : 0.0;
+        shown.averageFps = last.averageFps;
+        shown.highestFps = last.highestFps;
+        shown.onePercentLow = last.onePercentLow;
+        shown.pointOnePercentLow = last.pointOnePercentLow;
+        shown.worstFrameMs = last.worstFrameMs;
+        shown.stabilityPercent = last.stabilityPercent;
+        shown.sampledFrames = last.frames;
+        shown.hitch33Count = last.hitch33Count;
+        shown.hitch50Count = last.hitch50Count;
+        shown.hitch100Count = last.hitch100Count;
+        shown.currentPingMs = static_cast<int>(std::lround(last.averagePingMs));
+        shown.averagePingMs = last.averagePingMs;
+        shown.pingJitterMs = last.pingJitterMs;
+        shown.p95PingMs = last.p95PingMs;
+        shown.matchSeconds = last.matchSeconds;
+        return shown;
+    }
 } // namespace
 
 ImVec2 PerformancePanelAnchor(const PerformanceProduct::Position position) {
@@ -593,7 +623,7 @@ ImVec2 PerformancePanelAnchor(const PerformanceProduct::Position position) {
     }
 }
 
-PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformanceMonitor::Snapshot& snapshot) {
+PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum) {
     const PerformanceProduct::State& state = PerformanceProduct::state;
     const bool compact = state.layout == PerformanceProduct::Layout::Compact;
     const bool turned = IsCompactSidePosition();
@@ -643,7 +673,7 @@ PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, 
     window->DrawList->AddRectFilled(window->Pos, window->Pos + window->Size, ImGui::GetColorU32(Palette::WindowBg, UiColor::Clamp01(state.opacity)), rounding);
     window->DrawList->AddRect(window->Pos + edge, window->Pos + window->Size - edge, ImGui::GetColorU32(IM_COL32(255, 255, 255, 26)), rounding);
     window->DrawList->PopClipRect();
-    DrawPanel(snapshot);
+    DrawPanel(SetupNumbers());
     size = window->DC.CursorMaxPos + window->WindowPadding - window->Pos;
     if (!compact) size.x = Px(kPanelWidth);
     ImGui::EndChild();
@@ -682,7 +712,6 @@ void RenderPerformanceOverlay() {
         return;
     }
 
-    const auto& snapshot = PerformanceMonitor::GetSnapshot();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 workPosition = viewport->WorkPos;
     const ImVec2 workSize = viewport->WorkSize;
@@ -703,7 +732,11 @@ void RenderPerformanceOverlay() {
     ImGuiWindow* overlayWindow = nullptr;
     if (ImGui::Begin("##WolperPerformanceOverlay", nullptr, flags)) {
         overlayWindow = ImGui::GetCurrentWindow();
-        DrawPanel(snapshot);
+        if (moving) {
+            DrawPanel(SetupNumbers());
+        } else {
+            DrawPanel(PerformanceMonitor::GetSnapshot());
+        }
     }
     ImGui::End();
     ImGui::PopStyleVar();

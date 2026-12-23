@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ext/imgui/imgui.h"
-#include "PerformanceMonitor.h"
 #include "src/PerformanceState.h"
 
 bool ShouldRenderPerformanceOverlay();
@@ -16,10 +15,9 @@ struct PerformancePanelRect {
     ImVec2 maximum;
 };
 
-// Draws the panel with these numbers at its place on a small picture of the
-// screen, inside the current window and to the picture's scale. It takes no
-// input.
-PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformanceMonitor::Snapshot& snapshot);
+// Draws the panel at its place on a small picture of the screen, inside the
+// current window and to the picture's scale. It takes no input.
+PerformancePanelRect RenderPerformancePanelPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum);
 
 // Lets the player drag the panel to a custom spot. The caller closes the menu.
 void BeginPerformancePanelMove();

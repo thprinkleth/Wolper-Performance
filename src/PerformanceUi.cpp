@@ -80,34 +80,6 @@ namespace {
         return "Own position";
     }
 
-    // What the preview shows: the running match, or outside one the numbers of
-    // the last saved match.
-    PerformanceMonitor::Snapshot PreviewNumbers() {
-        PerformanceMonitor::Snapshot shown = PerformanceMonitor::GetSnapshot();
-        const std::vector<MatchHistory::Record>& matches = MatchHistory::Matches();
-        if (shown.matchActive || matches.empty()) return shown;
-        const MatchHistory::Record& last = matches.back();
-        shown.currentFps = last.averageFps;
-        shown.rollingTenSecondAverageFps = last.averageFps;
-        shown.frameTimeMs = last.averageFps > 0.0 ? 1000.0 / last.averageFps : 0.0;
-        shown.averageFps = last.averageFps;
-        shown.highestFps = last.highestFps;
-        shown.onePercentLow = last.onePercentLow;
-        shown.pointOnePercentLow = last.pointOnePercentLow;
-        shown.worstFrameMs = last.worstFrameMs;
-        shown.stabilityPercent = last.stabilityPercent;
-        shown.sampledFrames = last.frames;
-        shown.hitch33Count = last.hitch33Count;
-        shown.hitch50Count = last.hitch50Count;
-        shown.hitch100Count = last.hitch100Count;
-        shown.currentPingMs = static_cast<int>(std::lround(last.averagePingMs));
-        shown.averagePingMs = last.averagePingMs;
-        shown.pingJitterMs = last.pingJitterMs;
-        shown.p95PingMs = last.p95PingMs;
-        shown.matchSeconds = last.matchSeconds;
-        return shown;
-    }
-
     // Moves the panel with the pointer that holds its preview. Close to a
     // preset spot it settles there.
     void DragPreview(const ImVec2& screenMinimum, const ImVec2& screenMaximum, const PerformancePanelRect& panel) {
@@ -157,7 +129,7 @@ namespace {
         UiWidgets::KeepLit(minimum, maximum);
 
         if (state.enabled) {
-            const PerformancePanelRect panel = RenderPerformancePanelPreview(minimum, maximum, PreviewNumbers());
+            const PerformancePanelRect panel = RenderPerformancePanelPreview(minimum, maximum);
             DragPreview(minimum, maximum, panel);
         }
         const float fontSize = ImGui::GetFontSize();
