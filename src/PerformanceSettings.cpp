@@ -182,6 +182,7 @@ namespace {
         features.erase("performancePrepareShaders");
         features.erase("performanceSmallMeshCulling");
         features.erase("performanceInstantAltTab");
+        features.erase("performancePositionSmoothing");
         features["performanceEnabled"] = PerformanceProduct::state.enabled;
         features["performancePosition"] = static_cast<int>(PerformanceProduct::state.position);
         features["performanceCustomX"] = PerformanceProduct::state.customSpot.x;
