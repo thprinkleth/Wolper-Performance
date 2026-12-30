@@ -159,7 +159,7 @@ namespace {
         SwitchRow("Show stats in game", &state.enabled);
         const bool inMatch = PerformanceMonitor::GetSnapshot().matchActive;
         if (!state.enabled) ImGui::BeginDisabled();
-        if (UiWidgets::ButtonRow("Stats of this match", "Reset Stats", "Resets the averages, lows, and peaks.", inMatch)) {
+        if (UiWidgets::ButtonRow("Stats of this match", "Reset stats", "Resets the averages, lows, and peaks.", inMatch)) {
             PerformanceMonitor::RestartMatchStatistics();
         }
         if (!state.enabled) ImGui::EndDisabled();
