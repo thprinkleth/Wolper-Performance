@@ -156,6 +156,11 @@ namespace {
         return IsPerformancePanelMoving();
     }
 
+    // Escape ends the move, so the game does not open its own menu behind it.
+    bool HandleWndProc(const UINT message, const WPARAM wParam, LPARAM) {
+        return wParam == VK_ESCAPE && (message == WM_KEYDOWN || message == WM_CHAR) && IsPerformancePanelMoving();
+    }
+
     const ProductExtensionApi kApi{
         .structSize = sizeof(ProductExtensionApi),
         .apiVersion = ProductExtension::ApiVersion,
@@ -167,6 +172,7 @@ namespace {
         .onFrameUpdate = OnFrameUpdate,
         .onPresent = OnPresent,
         .onResize = OnResize,
+        .handleWndProc = HandleWndProc,
         .shouldRenderOverlay = ShouldRenderOverlay,
         .shouldCaptureInput = ShouldCaptureInput,
         .renderOverlay = PerformanceUi::RenderOverlay,
