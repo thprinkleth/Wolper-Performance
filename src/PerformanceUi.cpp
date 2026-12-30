@@ -169,7 +169,7 @@ namespace {
         UiWidgets::BeginSection("Panel");
         PerformanceLayoutSelector();
         closeMenu = PositionPicker();
-        SliderRow("performanceOpacity", "Background opacity", &state.opacity, 0.35f, 1.0f, "%.2f");
+        SliderRow("performanceOpacity", "Background opacity", &state.opacity, 0.35f, 1.0f, UiWidgets::PercentText);
         float targetFps = static_cast<float>(state.targetFps);
         if (SliderRow("performanceTargetFps", "Target FPS", &targetFps, 30.0f, 360.0f, "%.0f FPS", "Used for stability calculation.")) {
             state.targetFps = static_cast<int>(std::round(targetFps));
