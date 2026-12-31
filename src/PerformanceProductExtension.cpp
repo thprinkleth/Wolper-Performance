@@ -27,6 +27,7 @@
 #include "Features/LocalActors.h"
 #include "Features/MatchHistory.h"
 #include "Features/MouseMessages.h"
+#include "Features/MouseReader.h"
 #include "Features/MoveReplication.h"
 #include "Features/PendingCleanup.h"
 #include "Features/PerformanceMonitor.h"
@@ -110,7 +111,9 @@ namespace {
         ProcessorHold::Update(boost.holdProcessor);
         UsageChecks::Update(boost.backgroundUsageChecks);
         TypingPopups::Update(boost.fewerPopupChecks);
-        MouseMessages::Update(boost.fewerMouseMessages, frame->hostWindow, boost.fewerMouseMessages && update.foreground && !update.menuOpen && GameContext::MouseAims());
+        const bool mouseAims = (boost.fewerMouseMessages || boost.mouseReader) && update.foreground && !update.menuOpen && GameContext::MouseAims();
+        MouseMessages::Update(boost.fewerMouseMessages, frame->hostWindow, mouseAims);
+        MouseReader::Update(boost.mouseReader, frame->hostWindow, mouseAims);
         BackgroundUpdates::Update(boost.fewerBackgroundUpdates, update.matchStarted);
         HelperJobs::Update(boost.fewerHelperJobs);
         ScriptCallCache::Update(boost.scriptCallCache);

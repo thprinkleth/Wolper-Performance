@@ -1016,6 +1016,7 @@ namespace {
         flag(b.backgroundUsageChecks, "Usage checks in the background");
         flag(b.fewerPopupChecks, "Fewer typing pop-up checks");
         flag(b.fewerMouseMessages, "Fewer mouse messages while you aim");
+        flag(b.mouseReader, "No pointer messages while you aim");
         flag(b.fewerBackgroundUpdates, "Fewer background updates");
         flag(b.fewerHelperJobs, "Fewer helper-thread jobs");
         flag(b.scriptCallCache, "Faster script calls");

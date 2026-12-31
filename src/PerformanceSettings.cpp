@@ -127,6 +127,7 @@ namespace {
         ReadValue(features, "performanceBackgroundUsageChecks", boost.backgroundUsageChecks);
         ReadValue(features, "performanceFewerPopupChecks", boost.fewerPopupChecks);
         ReadValue(features, "performanceFewerMouseMessages", boost.fewerMouseMessages);
+        ReadValue(features, "performanceMouseReader", boost.mouseReader);
         ReadValue(features, "performanceFewerBackgroundUpdates", boost.fewerBackgroundUpdates);
         ReadValue(features, "performanceFewerHelperJobs", boost.fewerHelperJobs);
         ReadValue(features, "performanceScriptCallCache", boost.scriptCallCache);
@@ -244,6 +245,7 @@ namespace {
         features["performanceBackgroundUsageChecks"] = boost.backgroundUsageChecks;
         features["performanceFewerPopupChecks"] = boost.fewerPopupChecks;
         features["performanceFewerMouseMessages"] = boost.fewerMouseMessages;
+        features["performanceMouseReader"] = boost.mouseReader;
         features["performanceFewerBackgroundUpdates"] = boost.fewerBackgroundUpdates;
         features["performanceFewerHelperJobs"] = boost.fewerHelperJobs;
         features["performanceScriptCallCache"] = boost.scriptCallCache;

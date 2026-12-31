@@ -143,6 +143,10 @@ namespace PerformanceProduct {
         // 20 times a second instead of 250. In no profile until it has been
         // played with: it changes how the game takes input messages.
         bool fewerMouseMessages = false;
+        // While the mouse aims, the mod reads it in DirectInput's place and
+        // Windows sends the game no pointer messages. In no profile until it
+        // has been played with: it replaces the game's mouse reading.
+        bool mouseReader = false;
         // Texture streaming, navigation, and sound positions update at fixed
         // rates instead of every frame in a match.
         bool fewerBackgroundUpdates = false;

@@ -177,6 +177,7 @@ namespace MatchHistory {
                   {"backgroundUsageChecks", b.backgroundUsageChecks},
                   {"fewerPopupChecks", b.fewerPopupChecks},
                   {"fewerMouseMessages", b.fewerMouseMessages},
+                  {"mouseReader", b.mouseReader},
                   {"fewerBackgroundUpdates", b.fewerBackgroundUpdates},
                   {"fewerHelperJobs", b.fewerHelperJobs},
                   {"scriptCallCache", b.scriptCallCache},
@@ -268,6 +269,7 @@ namespace MatchHistory {
                     b.backgroundUsageChecks = Flag(*boost, "backgroundUsageChecks");
                     b.fewerPopupChecks = Flag(*boost, "fewerPopupChecks");
                     b.fewerMouseMessages = Flag(*boost, "fewerMouseMessages");
+                    b.mouseReader = Flag(*boost, "mouseReader");
                     b.fewerBackgroundUpdates = Flag(*boost, "fewerBackgroundUpdates");
                     b.fewerHelperJobs = Flag(*boost, "fewerHelperJobs");
                     b.scriptCallCache = Flag(*boost, "scriptCallCache");

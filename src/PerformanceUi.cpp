@@ -34,6 +34,7 @@
 #include "Features/LightingLimiter.h"
 #include "Features/MatchHistory.h"
 #include "Features/MouseMessages.h"
+#include "Features/MouseReader.h"
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/ProcessorHold.h"
@@ -960,6 +961,22 @@ namespace {
         }
     }
 
+    void MouseReaderStatus() {
+        switch (MouseReader::CurrentStatus()) {
+            case MouseReader::Status::Waiting:
+                AddChange(UiWidgets::Tone::Neutral, "Windows sends the game no pointer messages", "Starts while you aim.");
+                break;
+            case MouseReader::Status::Active:
+                AddChange(UiWidgets::Tone::Success, "Windows sends the game no pointer messages");
+                break;
+            case MouseReader::Status::Unsupported:
+                AddChange(UiWidgets::Tone::Warning, "No pointer messages while you aim could not be turned on");
+                break;
+            default:
+                break;
+        }
+    }
+
     void BackgroundUpdatesStatus() {
         switch (BackgroundUpdates::CurrentStatus()) {
             case BackgroundUpdates::Status::Waiting:
@@ -1406,6 +1423,7 @@ namespace {
         UsageChecksStatus();
         TypingPopupsStatus();
         MouseMessagesStatus();
+        MouseReaderStatus();
         LowLatencyStatus();
         const std::size_t systemCount = g_changes.size();
         HudRefreshStatus();
@@ -1618,6 +1636,7 @@ namespace {
         SwitchRow("Usage checks in the background", &boost.backgroundUsageChecks, HintNote(help, "Moves the game's periodic CPU usage checks off the main thread.", UiWidgets::Tone::Info, "Fewer micro-stutters"));
         SwitchRow("Fewer typing pop-up checks", &boost.fewerPopupChecks, HintFps(help, "Stops the game from polling Windows for typing pop-ups every single frame.", g_estimate.PopupChecksShare()));
         SwitchRow("Fewer mouse messages while you aim", &boost.fewerMouseMessages, HintNote(help, "With no pointer on screen, the game takes the pointer's position from Windows 20 times a second instead of 250. Aim reads the mouse directly and stays the same.", UiWidgets::Tone::Info, "For mice that report very often"));
+        SwitchRow("No pointer messages while you aim", &boost.mouseReader, HintNote(help, "The mod reads the mouse in the game's place, and Windows stops sending the game a message for every movement. Aim gets the same mouse reports.", UiWidgets::Tone::Info, "For mice that report very often"));
         UiWidgets::EndSection();
     }
 
