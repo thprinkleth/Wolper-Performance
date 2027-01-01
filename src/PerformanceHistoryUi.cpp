@@ -747,7 +747,7 @@ namespace {
             draw->AddRectFilled(corner, ImVec2(corner.x + button, corner.y + button), Faded(WithAlpha(Palette::WindowBg, 205)), OverlayMenuTheme::Metrics::ControlRounding);
         }
         ImGui::SetCursorScreenPos(corner);
-        return UiWidgets::HoldButton("##deleteMatch", UiWidgets::Icon::Delete, kDeleteHoldSeconds, "Hold to delete this match");
+        return UiWidgets::HoldButton("##deleteMatch", UiWidgets::Icon::Close, kDeleteHoldSeconds, "Hold to delete this match");
     }
 
     // One of the match's numbers, coloured where that says whether it is good.
