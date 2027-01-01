@@ -4,18 +4,30 @@
 #include <cstddef>
 #include <dxgi.h>
 #include <windows.h>
+#include <wrl/client.h>
 
+#include "Proton.h"
 #include "src/Hooks/DetourTransaction.h"
 #include "src/Platform/DebugLog.h"
+#include "src/Runtime/ProductExtension.h"
 
 namespace {
+    using Microsoft::WRL::ComPtr;
+    using CreateSwapChainFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
     using SetFullscreenStateFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL, IDXGIOutput*);
     using ResizeTargetFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, const DXGI_MODE_DESC*);
 
+    // IDXGIFactory::CreateSwapChain, after IUnknown's three, IDXGIObject's
+    // four, EnumAdapters, MakeWindowAssociation, and GetWindowAssociation.
+    constexpr std::size_t kCreateSwapChainSlot = 10;
     // IDXGISwapChain slots, after IUnknown's three, IDXGIObject's four,
     // GetDevice, Present, and GetBuffer.
     constexpr std::size_t kSetFullscreenStateSlot = 10;
     constexpr std::size_t kResizeTargetSlot = 14;
+
+    std::atomic<bool> g_createHookAttempted{false};
+    // Set before the hook is attached, then only read.
+    CreateSwapChainFn g_createSwapChain = nullptr;
 
     // Render thread only.
     bool g_installAttempted = false;
@@ -27,18 +39,52 @@ namespace {
     std::atomic<bool> g_fitPending{false};
 
     // The swap chain's window if `size` (its buffers' when null) matches the
-    // window's monitor. Only flip swap chains: the desktop composes a windowed
-    // blit swap chain, a frame later than exclusive fullscreen.
-    HWND CoverableWindow(IDXGISwapChain* swapChain, const DXGI_MODE_DESC* size) {
-        DXGI_SWAP_CHAIN_DESC description{};
-        if (FAILED(swapChain->GetDesc(&description))) return nullptr;
-        if (description.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD && description.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) return nullptr;
+    // window's monitor. On Windows only flip swap chains stay windowed because
+    // DWM composes windowed blit swap chains a frame later; under Proton/DXVK
+    // all swap effects present through Vulkan, so any monitor-sized chain
+    // avoids DXGI exclusive fullscreen.
+    HWND CoverableDescription(const DXGI_SWAP_CHAIN_DESC& description, const DXGI_MODE_DESC* size) {
+        if (!description.OutputWindow) return nullptr;
+        if (!Proton::Active() && description.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD && description.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) return nullptr;
         MONITORINFO monitor{sizeof(monitor)};
         if (!GetMonitorInfoW(MonitorFromWindow(description.OutputWindow, MONITOR_DEFAULTTONEAREST), &monitor)) return nullptr;
         const DXGI_MODE_DESC& mode = size ? *size : description.BufferDesc;
         const RECT& area = monitor.rcMonitor;
+        if (area.right <= area.left || area.bottom <= area.top) return nullptr;
         if (mode.Width != static_cast<UINT>(area.right - area.left) || mode.Height != static_cast<UINT>(area.bottom - area.top)) return nullptr;
         return description.OutputWindow;
+    }
+
+    HWND CoverableWindow(IDXGISwapChain* swapChain, const DXGI_MODE_DESC* size) {
+        DXGI_SWAP_CHAIN_DESC description{};
+        if (FAILED(swapChain->GetDesc(&description))) return nullptr;
+        return CoverableDescription(description, size);
+    }
+
+    // Launching with Fullscreen=True saved in ChaosSystemSettings.ini passes
+    // Windowed=FALSE straight into CreateSwapChain before the first Present.
+    // Rewriting a coverable swap chain to windowed here keeps it out of
+    // exclusive fullscreen from frame zero, and defers fitting the window to
+    // the game thread in Update().
+    HRESULT STDMETHODCALLTYPE CreateSwapChain(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** swapChain) {
+        if (description && !description->Windowed && description->BufferCount >= 2) {
+            if (const HWND window = CoverableDescription(*description, nullptr)) {
+                DXGI_SWAP_CHAIN_DESC windowed = *description;
+                windowed.Windowed = TRUE;
+                const HRESULT result = g_createSwapChain(factory, device, &windowed, swapChain);
+                DebugLog::Print("instant alt-tab: CreateSwapChain windowed=%ux%u swapEffect=%d result=0x%08lX", windowed.BufferDesc.Width, windowed.BufferDesc.Height, static_cast<int>(windowed.SwapEffect), static_cast<unsigned long>(result));
+                if (SUCCEEDED(result)) {
+                    g_coveredWindow.store(window, std::memory_order_relaxed);
+                    g_fitPending.store(true, std::memory_order_release);
+                    return result;
+                }
+            }
+        }
+        if (description && description->BufferCount >= 2 && description->OutputWindow && description->OutputWindow == g_coveredWindow.load(std::memory_order_relaxed)) {
+            g_coveredWindow.store(nullptr, std::memory_order_relaxed);
+            g_fitPending.store(false, std::memory_order_relaxed);
+        }
+        return g_createSwapChain(factory, device, description, swapChain);
     }
 
     HRESULT STDMETHODCALLTYPE SetFullscreenState(IDXGISwapChain* swapChain, BOOL fullscreen, IDXGIOutput* target) {
@@ -50,6 +96,7 @@ namespace {
             }
         }
         g_coveredWindow.store(nullptr, std::memory_order_relaxed);
+        g_fitPending.store(false, std::memory_order_relaxed);
         return g_setFullscreenState(swapChain, fullscreen, target);
     }
 
@@ -59,8 +106,21 @@ namespace {
         if (!mode) return g_resizeTarget(swapChain, mode);
         if (CoverableWindow(swapChain, mode)) return S_OK;
         // Any other size changes the display mode, which takes exclusive mode.
-        if (g_coveredWindow.exchange(nullptr, std::memory_order_relaxed)) g_setFullscreenState(swapChain, TRUE, nullptr);
+        if (g_coveredWindow.exchange(nullptr, std::memory_order_relaxed)) {
+            g_fitPending.store(false, std::memory_order_relaxed);
+            g_setFullscreenState(swapChain, TRUE, nullptr);
+        }
         return g_resizeTarget(swapChain, mode);
+    }
+
+    void InstallCreateSwapChain() {
+        ComPtr<IDXGIFactory1> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+        g_createSwapChain = reinterpret_cast<CreateSwapChainFn>((*reinterpret_cast<void***>(factory.Get()))[kCreateSwapChainSlot]);
+        DetourTransaction transaction("Performance instant alt-tab swap chain", DetourTransaction::Threads::All);
+        transaction.Attach(&g_createSwapChain, CreateSwapChain);
+        const bool attached = transaction.Commit();
+        DebugLog::Print("instant alt-tab: CreateSwapChain hook attached=%d", attached ? 1 : 0);
     }
 
     // The overlay owner detours SetFullscreenState too; this detour runs in
@@ -78,6 +138,10 @@ namespace {
 } // namespace
 
 namespace InstantAltTab {
+    void Prepare() {
+        if (!g_createHookAttempted.exchange(true)) InstallCreateSwapChain();
+    }
+
     void OnPresent(const ProductPresentFrame& frame) {
         if (g_installAttempted || !frame.swapChain) return;
         g_installAttempted = true;

@@ -4,7 +4,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <windows.h>
+
+#include "FastClock.h"
 
 // Runs per-actor updates less often than frames. Time is cut into intervals
 // that start at a different moment for each actor, and an actor updates on
@@ -13,14 +14,7 @@
 namespace IntervalSchedule {
     // The clock the frame time is read from, in seconds.
     inline double Seconds() {
-        static const double perTick = [] {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            return 1.0 / static_cast<double>(frequency.QuadPart);
-        }();
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return static_cast<double>(now.QuadPart) * perTick;
+        return FastClock::Seconds();
     }
 
     // Where in an interval the actor's own intervals start, from zero to one.
@@ -46,7 +40,9 @@ namespace IntervalSchedule {
         // out of sight use the longer of the two intervals.
         void BeginFrame(const float interval, const float unseenInterval) {
             const double now = Seconds();
-            step_.store(now - frameSeconds_.exchange(now, std::memory_order_relaxed), std::memory_order_relaxed);
+            const double previous = frameSeconds_.load(std::memory_order_relaxed);
+            frameSeconds_.store(now, std::memory_order_relaxed);
+            step_.store(now - previous, std::memory_order_relaxed);
             interval_.store(interval, std::memory_order_relaxed);
             unseenInterval_.store((std::max)(interval, unseenInterval), std::memory_order_relaxed);
         }

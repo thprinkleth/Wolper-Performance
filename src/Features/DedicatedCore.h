@@ -47,4 +47,9 @@ namespace DedicatedCore {
     // Thread ids of the last Update and OnPresent callers.
     unsigned long GameThread();
     unsigned long RenderThread();
+    // Records the game or render thread id without altering CPU sets or
+    // affinity (used under Proton so thread priority and processor hold
+    // know which threads to target).
+    void NoteGameThread();
+    void NoteRenderThread();
 } // namespace DedicatedCore

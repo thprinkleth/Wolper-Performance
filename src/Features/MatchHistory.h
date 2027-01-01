@@ -111,6 +111,9 @@ namespace MatchHistory {
         // The game's match clock at the end.
         int matchSeconds = 0;
         std::uint64_t frames = 0;
+        // Periodic foreground samples, independent of the FPS statistics.
+        std::uint64_t pinnedSamples = 0;
+        std::uint64_t foregroundSamples = 0;
         double averageFps = 0.0;
         // The highest FPS reading the overlay showed; zero in matches saved
         // before it was recorded.

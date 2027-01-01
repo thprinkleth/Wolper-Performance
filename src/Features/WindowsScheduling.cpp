@@ -91,7 +91,7 @@ namespace {
     const AvrtApi& Avrt() {
         static const AvrtApi api = [] {
             AvrtApi loaded;
-            if (HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
+            if (HMODULE avrt = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
                 loaded.setCharacteristics = reinterpret_cast<AvSetMmThreadCharacteristicsW_t>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
                 loaded.revert = reinterpret_cast<AvRevertMmThreadCharacteristics_t>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"));
                 loaded.setPriority = reinterpret_cast<AvSetMmThreadPriority_t>(GetProcAddress(avrt, "AvSetMmThreadPriority"));
@@ -167,9 +167,13 @@ namespace {
         if (priority != g_appliedPriority && SetThreadPriority(GetCurrentThread(), DesiredPriority(priority, original))) g_appliedPriority = priority;
 
         const DWORD renderThread = DedicatedCore::RenderThread();
-        if (!renderThread || (renderThread == g_renderThread && priority == g_renderPriority)) return;
+        if (!renderThread || renderThread == GetCurrentThreadId() || (renderThread == g_renderThread && priority == g_renderPriority)) return;
         const HANDLE thread = OpenThread(THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, renderThread);
         if (!thread) return;
+        if (GetProcessIdOfThread(thread) != GetCurrentProcessId()) {
+            CloseHandle(thread);
+            return;
+        }
         if (renderThread != g_renderThread) {
             const int current = GetThreadPriority(thread);
             g_renderOriginal = current == THREAD_PRIORITY_ERROR_RETURN ? THREAD_PRIORITY_NORMAL : current;

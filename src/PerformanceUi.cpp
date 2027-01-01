@@ -38,6 +38,8 @@
 #include "Features/PerformanceMonitor.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/ProcessorHold.h"
+#include "Features/Proton.h"
+#include "Features/ProtonAffinity.h"
 #include "Features/SceneOptimizer.h"
 #include "Features/ScriptCallCache.h"
 #include "Features/ScriptVariables.h"
@@ -434,6 +436,8 @@ namespace {
     BoostEstimate g_estimate;
 
     void RefreshBoostEstimate() {
+        // The estimate is calibrated for the Windows scheduler and driver.
+        if (Proton::Active()) return;
         BoostEstimate estimate;
         estimate.hardware = DetectHardware();
         estimate.monitorHz = DisplayRate::Hertz();
@@ -490,6 +494,7 @@ namespace {
     }
 
     const char* HintFps(char (&buffer)[256], const char* text, const float share) {
+        if (Proton::Active()) return text;
         const int percent = g_estimate.EstimatedPercent(share);
         if (percent <= 0) return HintNote(buffer, text, UiWidgets::Tone::Neutral, "Minimal FPS impact on your system");
         char note[48];
@@ -498,6 +503,7 @@ namespace {
     }
 
     const char* ShortFpsNote(char (&buffer)[192], const char* text, const float share) {
+        if (Proton::Active()) return text;
         const int percent = g_estimate.EstimatedPercent(share);
         if (percent <= 0) return UiWidgets::FormatTooltipNote(buffer, sizeof(buffer), text, UiWidgets::Tone::Neutral, "Minimal FPS impact");
         char note[32];
@@ -508,6 +514,7 @@ namespace {
     // "Est. +12% FPS" for a profile's whole set of options, or empty.
     void ProfileEstimate(char (&buffer)[32], const PerformanceProduct::BoostSettings& boost) {
         buffer[0] = '\0';
+        if (Proton::Active()) return;
         const int percent = g_estimate.EstimatedPercent(g_estimate.CombinedShare(boost));
         if (percent > 0) std::snprintf(buffer, sizeof(buffer), "Est. +%d%% FPS", percent);
     }
@@ -1213,7 +1220,9 @@ namespace {
             } else if (selected) {
                 ProfileEstimate(estimate, state.boost);
             }
-            if (!UiWidgets::ChoiceCard(choice.id, choice.title, estimate, choice.description, selected, ImVec2(width, 0.0f), DrawProfileIcon, choice.iconLevel)) continue;
+            const char* description = choice.description;
+            if (Proton::Active() && choice.profile == PerformanceProduct::BoostProfile::Minimal) description = "Skips repeated graphics calls and gives the game priority over other programs. Looks the same.";
+            if (!UiWidgets::ChoiceCard(choice.id, choice.title, estimate, description, selected, ImVec2(width, 0.0f), DrawProfileIcon, choice.iconLevel)) continue;
             // Custom starts from the options of the profile before it.
             state.boostProfile = choice.profile;
             if (choice.profile != PerformanceProduct::BoostProfile::Custom) state.boost = PerformanceProduct::BoostPreset(choice.profile);
@@ -1490,7 +1499,7 @@ namespace {
                 boost.threadLag = threadLag ? PerformanceProduct::EngineSwitch::On : PerformanceProduct::EngineSwitch::Off;
             }
         }
-        if (found && EngineOptions::HasFastEvents()) {
+        if (!Proton::Active() && found && EngineOptions::HasFastEvents()) {
             static constexpr const char* kFastEvents[] = {"Off", "Game thread", "All threads"};
             int fastEvents = static_cast<int>(boost.fastEvents);
             if (UiWidgets::SegmentedRow("fastEvents", "Fast thread wake-up", kFastEvents, IM_ARRAYSIZE(kFastEvents), &fastEvents, HintNote(help, "Keeps worker threads briefly awake between frames so they react faster to new work.", UiWidgets::Tone::Info, "Better 1% lows"))) {
@@ -1698,10 +1707,25 @@ namespace {
     // its widest segmented control.
     void CustomSettings() {
         UiWidgets::BeginColumns("customColumns", 2, ImGui::GetFontSize() * 30.0f);
-        CoreSettings();
+        if (!Proton::Active()) CoreSettings();
         MemorySettings();
-        WindowsSettings();
-        DisplaySettings();
+        if (Proton::Active()) {
+            auto& boost = PerformanceProduct::state.boost;
+            UiWidgets::BeginSection("Scheduling and input");
+            static constexpr const char* kPriorities[] = {"Default", "Above normal", "High"};
+            int priority = static_cast<int>(boost.gamePriority);
+            if (UiWidgets::SegmentedRow("gamePriority", "Game priority", kPriorities, IM_ARRAYSIZE(kPriorities), &priority, "Gives Paladins priority over other programs if your system allows it (High can stutter streams or Discord).")) {
+                boost.gamePriority = static_cast<PerformanceProduct::GamePriority>(priority);
+            }
+            SwitchRow("Hold the CPU", &boost.holdProcessor, "The game steps aside for other programs several times a frame. This keeps it running.");
+            SwitchRow("Usage checks in the background", &boost.backgroundUsageChecks, "Moves the game's periodic CPU usage checks off the main thread.");
+            SwitchRow("Fewer typing pop-up checks", &boost.fewerPopupChecks, "Stops the game from checking for typing pop-ups every single frame.");
+            SwitchRow("Fewer mouse messages while you aim", &boost.fewerMouseMessages, "With no pointer on screen, the game takes the pointer's position 20 times a second. Aim reads the mouse directly and stays the same.");
+            UiWidgets::EndSection();
+        } else {
+            WindowsSettings();
+            DisplaySettings();
+        }
         UiWidgets::NextColumn();
         RateSettings();
         EngineSettings();
@@ -1727,8 +1751,52 @@ namespace {
         return true;
     }
 
+    void ProtonSettings() {
+        const auto& launch = Proton::Settings();
+        auto& enabled = PerformanceProduct::state.protonOptimizations;
+        UiWidgets::BeginSection("Linux and Proton", "The launcher sets DXVK options before the game starts.");
+        SwitchRow("Proton optimizations", &enabled, "Use Linux scheduling and DXVK presentation. Restart the game to apply changes.");
+        if (launch.active != enabled) UiWidgets::StatusLine(UiWidgets::Tone::Info, "Restart the game to apply this change");
+        if (launch.active) {
+            auto& pin = PerformanceProduct::state.protonPinThreads;
+            if (launch.gameCpu >= 0) {
+                SwitchRow("Pin game and render threads", &pin, "Keeps the two threads on separate cores during matches. Linux can do better on its own, so compare your frame times.");
+                if (pin) {
+                    char pair[48];
+                    std::snprintf(pair, sizeof(pair), "Game %d, render %d", launch.gameCpu, launch.renderCpu);
+                    UiWidgets::ValueRow("Selected CPUs", pair);
+                }
+            }
+            const auto status = ProtonAffinity::CurrentStatus();
+            UiWidgets::ValueRow("Thread scheduling", status == ProtonAffinity::Status::Active ? "Pinned" : status == ProtonAffinity::Status::RestoreFailed ? "Still pinned" : "Linux");
+            if (status == ProtonAffinity::Status::Unavailable) UiWidgets::StatusLine(UiWidgets::Tone::Warning, "Could not pin both threads", "Check the CPUs chosen in the launcher.");
+            if (status == ProtonAffinity::Status::RestoreFailed) UiWidgets::StatusLine(UiWidgets::Tone::Warning, "Could not undo the pinning", "Restart Paladins to undo it.");
+            if (launch.lowLatencyRequested) UiWidgets::ValueRow("DXVK request", "Low latency");
+            if (launch.frameLimit) {
+                char text[32];
+                std::snprintf(text, sizeof(text), "%u FPS", launch.frameLimit);
+                UiWidgets::ValueRow("DXVK limit requested", text);
+            }
+            const auto& snapshot = PerformanceMonitor::GetSnapshot();
+            if (!snapshot.gpuName.empty()) UiWidgets::ValueRow("Graphics card", snapshot.gpuName.c_str());
+            if (const unsigned hz = DisplayRate::Hertz()) {
+                char text[32];
+                std::snprintf(text, sizeof(text), "%u Hz", hz);
+                UiWidgets::ValueRow("Refresh rate", text);
+            }
+            if (launch.frameLimit && (PerformanceProduct::state.matchFrameRateLimit > 0.0f || PerformanceProduct::state.menuFrameRateLimit > 0.0f)) {
+                UiWidgets::StatusLine(UiWidgets::Tone::Warning, "Two frame limiters are enabled", "Set both foreground limits to zero to leave pacing to DXVK.");
+            }
+        }
+        UiWidgets::EndSection();
+    }
+
     // The check runs once per session on a worker; Check again repeats it.
     void YourPcSettings() {
+        if (Proton::Settings().wine) {
+            ProtonSettings();
+            if (Proton::Active()) return;
+        }
         const std::shared_ptr<const SystemCheck::Report> report = SystemCheck::Latest();
         UiWidgets::BeginSection("Your PC", "Read from this PC and its Windows settings.");
         if (!report) {
@@ -1792,6 +1860,9 @@ namespace {
         shown = chosen;
         UiWidgets::BeginColumns("boostColumns", 2, ImGui::GetFontSize() * 24.0f);
         FrameRateLimitSettings();
+        UiWidgets::BeginSection("Audio");
+        SwitchRow("Skip old announcer lines after Alt-Tab", &PerformanceProduct::state.altTabAudio, "Leaves out lines that piled up while another window was in front, and keeps two lines from playing at once.");
+        UiWidgets::EndSection();
         UiWidgets::NextColumn();
         YourPcSettings();
         UiWidgets::EndColumns();

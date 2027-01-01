@@ -11,6 +11,7 @@ namespace PerformanceMonitor {
     inline constexpr std::size_t GraphSampleCapacity = 240;
 
     struct Snapshot {
+        std::uint64_t revision = 0;
         bool matchActive = false;
         bool foreground = false;
 
@@ -59,7 +60,7 @@ namespace PerformanceMonitor {
         std::size_t graphHead = 0;
     };
 
-    void CaptureGameTelemetry();
+    void CaptureGameTelemetry(bool foreground);
 
     void OnPresent(const ProductPresentFrame& frame);
     void OnResize();

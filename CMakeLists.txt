@@ -1,4 +1,5 @@
 set(WOLPER_PERFORMANCE_SOURCES
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/AltTabAudio.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/AnimationLimiter.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/BackgroundUpdates.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/CleanupWalk.cpp"
@@ -12,6 +13,7 @@ set(WOLPER_PERFORMANCE_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/DisplayRate.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/EffectsLimiter.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/EngineOptions.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/FastClock.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/FlipPresentation.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/FrameLimiter.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/GameAllocator.cpp"
@@ -33,6 +35,8 @@ set(WOLPER_PERFORMANCE_SOURCES
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PerformanceMonitor.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/PerformanceOverlay.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ProcessorHold.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/Proton.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ProtonAffinity.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/SceneOptimizer.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ScriptCallCache.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/performance/src/Features/ScriptVariables.cpp"

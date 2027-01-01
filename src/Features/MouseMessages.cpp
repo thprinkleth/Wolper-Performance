@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 
 namespace {
     using MouseMessages::Status;
@@ -40,17 +41,11 @@ namespace {
     LONGLONG g_nextMoveTicks = 0;
 
     LONGLONG Ticks() {
-        LARGE_INTEGER ticks;
-        QueryPerformanceCounter(&ticks);
-        return ticks.QuadPart;
+        return FastClock::Ticks();
     }
 
     LONGLONG MoveIntervalTicks() {
-        static const LONGLONG interval = [] {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            return frequency.QuadPart * kMoveIntervalMicroseconds / 1000000;
-        }();
+        static const LONGLONG interval = FastClock::Frequency() * kMoveIntervalMicroseconds / 1000000;
         return interval;
     }
 

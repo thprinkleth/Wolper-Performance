@@ -6,6 +6,7 @@
 #include <cstring>
 #include <windows.h>
 
+#include "Proton.h"
 #include "src/Platform/ModuleScanner.h"
 
 namespace {
@@ -50,7 +51,11 @@ namespace {
     std::atomic<Status> g_status{Status::Off};
 
     bool AffectsTypingPopups(const UINT message) {
-        return (message >= WM_KEYFIRST && message <= WM_KEYLAST) || (message >= WM_IME_STARTCOMPOSITION && message <= WM_IME_KEYLAST) || (message >= WM_IME_SETCONTEXT && message <= WM_IME_KEYUP) || message == WM_INPUTLANGCHANGE;
+        // Under Wine/Proton every ShowOwnedPopups call makes a synchronous
+        // wineserver NtUserBuildHwndList RPC (~50 us). Keep IME and language
+        // switches immediate while throttling plain gameplay keystrokes.
+        if (!Proton::Active() && message >= WM_KEYFIRST && message <= WM_KEYLAST) return true;
+        return (message >= WM_IME_STARTCOMPOSITION && message <= WM_IME_KEYLAST) || (message >= WM_IME_SETCONTEXT && message <= WM_IME_KEYUP) || message == WM_INPUTLANGCHANGE;
     }
 
     void HideTypingPopups(const MSG* message) {

@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 #include "src/Platform/ModuleScanner.h"
 
 namespace {
@@ -137,9 +138,7 @@ namespace {
     }
 
     LONGLONG Ticks() {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return now.QuadPart;
+        return FastClock::Ticks();
     }
 
     // ==================== Render command hand-off ====================
@@ -350,14 +349,13 @@ namespace {
             g_asyncTick.store(flag, std::memory_order_release);
         }
         if (void** vtable = FindEventVtable(image)) {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            g_ticksPerSecond = frequency.QuadPart;
-            g_ticksPerMillisecond = (std::max)(LONGLONG(1), frequency.QuadPart / 1000);
-            g_spinTicks = frequency.QuadPart * kSpinMicroseconds / 1000000;
-            g_pollTicks = frequency.QuadPart * kPollMicroseconds / 1000000;
-            g_slowestPollTicks = frequency.QuadPart * kSlowestPollMicroseconds / 1000000;
-            g_watchTicks = frequency.QuadPart * kWatchMicroseconds / 1000000;
+            const LONGLONG frequency = FastClock::Frequency();
+            g_ticksPerSecond = frequency;
+            g_ticksPerMillisecond = (std::max)(LONGLONG(1), frequency / 1000);
+            g_spinTicks = frequency * kSpinMicroseconds / 1000000;
+            g_pollTicks = frequency * kPollMicroseconds / 1000000;
+            g_slowestPollTicks = frequency * kSlowestPollMicroseconds / 1000000;
+            g_watchTicks = frequency * kWatchMicroseconds / 1000000;
             g_originalTrigger = g_appliedTrigger = vtable[kTriggerSlot];
             g_originalWait = g_appliedWait = vtable[kWaitSlot];
             FindCommandBuffer();

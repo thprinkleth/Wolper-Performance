@@ -271,6 +271,9 @@ namespace PerformanceProduct {
         bool showGpu = false;
         bool showDisplay = false;
 
+        bool protonOptimizations = true;
+        // Requires a pair of physical cores selected by the Linux launcher.
+        bool protonPinThreads = false;
         // A new install starts on Recommended.
         BoostProfile boostProfile = BoostProfile::Recommended;
         // What the game runs with: the profile's preset, or the user's own
@@ -285,6 +288,7 @@ namespace PerformanceProduct {
         float menuFrameRateLimit = 320.0f;
         float matchFrameRateLimit = 0.0f;
         float backgroundFrameRateLimit = 60.0f;
+        bool altTabAudio = true;
 
         HistoryMetric historyMetric = HistoryMetric::Fps;
         HistoryRange historyRange = HistoryRange::Last30;

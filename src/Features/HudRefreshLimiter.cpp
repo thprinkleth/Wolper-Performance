@@ -8,6 +8,7 @@
 
 #include "SDK.hpp"
 #include "src/Game/GameContext.h"
+#include "FastClock.h"
 #include "src/Platform/ModuleScanner.h"
 
 namespace {
@@ -55,15 +56,11 @@ namespace {
     float g_skippedAdvanceTime = 0.f;
 
     LONGLONG Ticks() {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return now.QuadPart;
+        return FastClock::Ticks();
     }
 
     LONGLONG TicksPerSecond() {
-        LARGE_INTEGER frequency;
-        QueryPerformanceFrequency(&frequency);
-        return frequency.QuadPart;
+        return FastClock::Frequency();
     }
 
     void LimitedTick(void* movie, const float delta) {

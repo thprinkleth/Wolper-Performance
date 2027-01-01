@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 #include "src/Platform/ModuleScanner.h"
 
 #pragma intrinsic(_ReturnAddress)
@@ -53,6 +54,7 @@ namespace {
     // Zero while snapshots are not limited.
     LONGLONG g_snapshotInterval = 0;
     LONGLONG g_nextSnapshot = 0;
+    float g_lastSnapshotRate = -1.f;
     const void* g_limitedMovie = nullptr;
     std::atomic<Status> g_rateStatus{Status::Off};
 
@@ -71,9 +73,7 @@ namespace {
     }
 
     LONGLONG Ticks() {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return now.QuadPart;
+        return FastClock::Ticks();
     }
 
     // Snapshots start at the first frame after each interval, so their rate
@@ -104,6 +104,9 @@ namespace {
     }
 
     void UpdateSnapshotRate(const float snapshotsPerSecond) {
+        if (snapshotsPerSecond == g_lastSnapshotRate) [[likely]]
+            return;
+        g_lastSnapshotRate = snapshotsPerSecond;
         if (snapshotsPerSecond <= 0.f) {
             g_snapshotInterval = 0;
             g_rateStatus.store(Status::Off, std::memory_order_relaxed);
@@ -113,9 +116,7 @@ namespace {
             g_rateStatus.store(Status::Unsupported, std::memory_order_relaxed);
             return;
         }
-        LARGE_INTEGER frequency;
-        QueryPerformanceFrequency(&frequency);
-        g_snapshotInterval = static_cast<LONGLONG>(static_cast<double>(frequency.QuadPart) / snapshotsPerSecond);
+        g_snapshotInterval = static_cast<LONGLONG>(static_cast<double>(FastClock::Frequency()) / snapshotsPerSecond);
         g_rateStatus.store(Status::Active, std::memory_order_relaxed);
     }
 } // namespace

@@ -7,8 +7,10 @@
 
 namespace {
     constexpr ULONGLONG kReadIntervalMs = 1000;
+    constexpr ULONGLONG kWineReadIntervalMs = 10000;
 
     std::atomic<unsigned> g_hertz{0};
+    std::atomic<bool> g_dirty{false};
     // Game thread.
     ULONGLONG g_lastRead = 0;
 
@@ -28,12 +30,18 @@ namespace {
 } // namespace
 
 namespace DisplayRate {
-    void Refresh() {
+    void Refresh(const bool proton) {
         const ULONGLONG now = GetTickCount64();
-        if (g_lastRead != 0 && now - g_lastRead < kReadIntervalMs) return;
+        const auto interval = proton && Hertz() ? kWineReadIntervalMs : kReadIntervalMs;
+        if (g_lastRead != 0 && now - g_lastRead < interval && !g_dirty.load(std::memory_order_acquire)) return;
+        g_dirty.exchange(false, std::memory_order_acquire);
         g_lastRead = now;
         const unsigned hertz = ReadHertz();
         if (hertz) g_hertz.store(hertz, std::memory_order_relaxed);
+    }
+
+    void Invalidate() {
+        g_dirty.store(true, std::memory_order_release);
     }
 
     unsigned Hertz() {

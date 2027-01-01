@@ -147,9 +147,10 @@ namespace {
         DWORD_PTR system = 0;
         if (!GetProcessAffinityMask(GetCurrentProcess(), &current, &system)) return false;
         DWORD_PTR mask = 0;
-        for (const CpuSet& set : sets)
-            mask |= DWORD_PTR{1} << set.cpu;
-        if (!SetProcessAffinityMask(GetCurrentProcess(), mask)) return false;
+        for (const CpuSet& set : sets) {
+            if (set.cpu >= 0 && set.cpu < 64) mask |= DWORD_PTR{1} << set.cpu;
+        }
+        if (!mask || !SetProcessAffinityMask(GetCurrentProcess(), mask)) return false;
         g_savedAffinity = current;
         return true;
     }
@@ -294,5 +295,16 @@ namespace DedicatedCore {
 
     unsigned long RenderThread() {
         return g_renderThread.load(std::memory_order_relaxed);
+    }
+
+    void NoteGameThread() {
+        const DWORD thread = GetCurrentThreadId();
+        if (thread != g_gameThread.load(std::memory_order_relaxed)) g_gameThread.store(thread, std::memory_order_relaxed);
+        if (g_renderThread.load(std::memory_order_relaxed) == thread) g_renderThread.store(0, std::memory_order_relaxed);
+    }
+
+    void NoteRenderThread() {
+        const DWORD thread = GetCurrentThreadId();
+        if (thread != g_gameThread.load(std::memory_order_relaxed) && thread != g_renderThread.load(std::memory_order_relaxed)) g_renderThread.store(thread, std::memory_order_relaxed);
     }
 } // namespace DedicatedCore

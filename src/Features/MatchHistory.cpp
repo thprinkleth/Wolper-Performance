@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <cmath>
@@ -19,6 +20,8 @@
 #include <utility>
 
 #include "ext/json.hpp"
+#include "Proton.h"
+#include "src/Runtime/BuildConfig.h"
 
 namespace MatchHistory {
     namespace {
@@ -195,6 +198,14 @@ namespace MatchHistory {
                   {"fastEvents", static_cast<int>(b.fastEvents)},
                   {"fastEventsAwakeMicroseconds", b.fastEventsAwakeMicroseconds}}},
             };
+            const auto& launch = Proton::Settings();
+            if (launch.active) {
+                root["proton"] = {{"build", BuildConfig::ProductVersion}, {"requestedFps", launch.frameLimit}, {"requestedLowLatency", launch.lowLatencyRequested}, {"pinnedSamples", r.pinnedSamples}, {"foregroundSamples", r.foregroundSamples}};
+                if (r.pinnedSamples) {
+                    root["proton"]["gameCpu"] = launch.gameCpu;
+                    root["proton"]["renderCpu"] = launch.renderCpu;
+                }
+            }
             if (r.slowFrames.count > 0) root["slowFrames"] = SlowFramesJson(r.slowFrames);
             // Replace invalid UTF-8 in names instead of failing the whole save.
             return root.dump(1, ' ', false, Json::error_handler_t::replace);
@@ -399,7 +410,7 @@ namespace MatchHistory {
         // Writes through a temporary file, so readers never see a partial file.
         bool WriteFile(const fs::path& path, const std::string& text) {
             fs::path temporary = path;
-            temporary += L".tmp";
+            temporary += L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId());
             try {
                 std::error_code error;
                 {
@@ -424,18 +435,27 @@ namespace MatchHistory {
             }
         }
 
+        // Reads directly from the open stream with a strict byte ceiling,
+        // avoiding file_size TOCTOU (CWE-367) and unbounded reads (CWE-400).
         bool ReadFile(const fs::path& path, const std::uintmax_t maximum, std::string& text) {
             try {
-                std::error_code error;
-                const auto size = fs::file_size(path, error);
-                if (error || size > maximum) return false;
                 std::ifstream input(path, std::ios::binary);
                 if (!input) return false;
-                std::ostringstream buffer;
-                buffer << input.rdbuf();
-                text = buffer.str();
-                return true;
+                text.clear();
+                std::array<char, 8192> chunk{};
+                while (input) {
+                    input.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                    const std::streamsize got = input.gcount();
+                    if (got <= 0) break;
+                    if (static_cast<std::uintmax_t>(text.size()) + static_cast<std::uintmax_t>(got) > maximum) {
+                        text.clear();
+                        return false;
+                    }
+                    text.append(chunk.data(), static_cast<std::size_t>(got));
+                }
+                return !input.bad();
             } catch (...) {
+                text.clear();
                 return false;
             }
         }

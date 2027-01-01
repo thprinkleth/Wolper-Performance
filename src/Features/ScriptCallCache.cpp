@@ -96,11 +96,18 @@ namespace {
 
         ++g_lookups;
         Set& set = SetFor(owner, state, name);
-        for (const Entry& entry : set.ways) {
-            if (entry.name == name && entry.owner == owner && entry.state == state) {
-                ++g_hits;
-                return entry.function;
-            }
+        if (set.ways[0].name == name && set.ways[0].owner == owner && set.ways[0].state == state) [[likely]] {
+            ++g_hits;
+            return set.ways[0].function;
+        }
+        if (set.ways[1].name == name && set.ways[1].owner == owner && set.ways[1].state == state) {
+            ++g_hits;
+            // Promote to MRU using registers already holding the key so no
+            // temporary Entry struct forces a stack frame or stack canary.
+            void* const function = set.ways[1].function;
+            set.ways[1] = set.ways[0];
+            set.ways[0] = {owner, state, name, function};
+            return function;
         }
         void* function = g_originalFindFunction(object, name, global);
         if (Permanent(owner) && (!state || Permanent(state))) {

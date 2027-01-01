@@ -6,11 +6,13 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -23,17 +25,29 @@
 #include "FrameLimiter.h"
 #include "GpuTimer.h"
 #include "MatchHistory.h"
+#include "Proton.h"
+#include "ProtonAffinity.h"
 #include "SlowFrameWatch.h"
 #include "src/State/OverlayState.h"
 #include "src/PerformanceState.h"
 #include "src/Hooks/HookRuntime.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Game/GameContext.h"
+#include "FastClock.h"
 #include "src/Platform/ReadableMemory.h"
 
 namespace PerformanceMonitor {
     namespace {
         using Clock = std::chrono::steady_clock;
+        using Tick = std::int64_t;
+
+        inline Tick TicksForMilliseconds(const std::int64_t milliseconds) {
+            return FastClock::Frequency() * milliseconds / 1000;
+        }
+
+        inline double TicksToSeconds(const Tick delta) {
+            return static_cast<double>(delta) * FastClock::InverseFrequency();
+        }
 
         constexpr double kMinimumFrameSeconds = 0.0001;
         constexpr double kMaximumFrameSeconds = 1.0;
@@ -46,7 +60,9 @@ namespace PerformanceMonitor {
         constexpr std::size_t kFrameBinCount = 2001;
         constexpr std::size_t kPingBinCount = 1001;
         constexpr auto kSystemRefresh = std::chrono::seconds(1);
-        constexpr auto kPingRefresh = std::chrono::milliseconds(250);
+        constexpr std::int64_t kSystemRefreshMs = 1000;
+        constexpr std::int64_t kPingRefreshMs = 250;
+        constexpr std::int64_t kForegroundCheckMs = 50;
         // Four hours of timeline stretches.
         constexpr std::size_t kTimelineCapacity = static_cast<std::size_t>(4.0 * 3600.0 / MatchHistory::TimelineBucketSeconds);
         constexpr std::size_t kHitchEventLimit = 2000;
@@ -59,12 +75,12 @@ namespace PerformanceMonitor {
         // Match statistics cover play only. Frames are held this long before
         // they count, so the ones just before the game loses focus or a round
         // ends, which carry those stalls, can still be left out.
-        constexpr auto kHoldBeforeCounting = std::chrono::seconds(2);
+        constexpr std::int64_t kHoldBeforeCountingMs = 2000;
         // Counting starts this long after the match HUD comes up, which stalls
         // while it loads, and resumes this long after the game regains focus
         // or the next round starts.
-        constexpr auto kLoadInSettle = std::chrono::seconds(5);
-        constexpr auto kResumeSettle = std::chrono::seconds(2);
+        constexpr std::int64_t kLoadInSettleMs = 5000;
+        constexpr std::int64_t kResumeSettleMs = 2000;
         static_assert(offsetof(ATgRepInfo_Game, r_eGameTimerState) == 0x30C);
 
         static_assert((kRecentCapacity & kRecentMask) == 0, "The recent-frame ring capacity must remain a power of two");
@@ -164,12 +180,14 @@ namespace PerformanceMonitor {
             double StabilityPercent(int targetFps) const {
                 if (frameCount == 0 || targetFps <= 0) return 0.0;
                 const double targetMs = 1000.0 / targetFps;
+                // Only the bin containing the target can straddle it. Preserve
+                // the existing mean-based decision there, including the overflow bin.
+                const auto edge = std::min(static_cast<std::size_t>(targetMs / kFrameBinWidthMs), kFrameBinCount - 1);
+                const auto end = std::min(highestOccupiedBin + 1, edge);
                 std::uint64_t stable = 0;
-                for (std::size_t i = 0; i <= highestOccupiedBin; ++i) {
-                    if (histogram[i] == 0) continue;
-                    const double binAverage = histogramSums[i] / histogram[i];
-                    if (binAverage <= targetMs) stable += histogram[i];
-                }
+                for (std::size_t i = 0; i < end; ++i)
+                    stable += histogram[i];
+                if (edge <= highestOccupiedBin && histogram[edge] && histogramSums[edge] / histogram[edge] <= targetMs) stable += histogram[edge];
                 return static_cast<double>(stable) * 100.0 / frameCount;
             }
         };
@@ -231,12 +249,14 @@ namespace PerformanceMonitor {
         Snapshot g_snapshot;
         GameTelemetry g_displayGame;
         FrameStatistics g_matchFrames;
+        std::uint64_t g_pinnedSamples = 0;
+        std::uint64_t g_foregroundSamples = 0;
         PingStatistics g_matchPing;
 
-        Clock::time_point g_lastPresent;
-        Clock::time_point g_lastDerivedRefresh;
-        Clock::time_point g_lastSystemRefresh;
-        Clock::time_point g_lastPingRefresh;
+        Tick g_lastPresent = 0;
+        Tick g_lastDerivedRefresh = 0;
+        Tick g_lastSystemRefresh = 0;
+        Tick g_lastPingRefresh = 0;
         bool g_hasPresentTimestamp = false;
         bool g_matchActive = false;
         std::uintptr_t g_matchIdentity = 0;
@@ -255,7 +275,7 @@ namespace PerformanceMonitor {
         std::vector<MatchHistory::Event> g_events;
         std::size_t g_hitchEvents = 0;
         // When the game left the foreground during the match.
-        Clock::time_point g_backgroundSince;
+        Tick g_backgroundSince = 0;
         std::uint32_t g_appliedRespawns = 0;
 
         // One stretch of the match's timeline, averaged once it is full.
@@ -269,7 +289,7 @@ namespace PerformanceMonitor {
         std::vector<float> g_timelineWorstMs;
 
         struct HeldFrame {
-            Clock::time_point presentedAt;
+            Tick presentedAt = 0;
             double seconds = 0.0;
         };
 
@@ -316,11 +336,12 @@ namespace PerformanceMonitor {
         HeldFrameRing g_heldFrames;
         double g_heldSeconds = 0.0;
         // Frames presented earlier do not count.
-        Clock::time_point g_countFrom;
+        Tick g_countFrom = 0;
         // For other threads.
         std::atomic<bool> g_countsMatchFrames{false};
+        std::atomic<bool> g_hostForeground{false};
         bool g_roundOver = false;
-        Clock::time_point g_nextForegroundCheck{};
+        Tick g_nextForegroundCheck = 0;
         bool g_cachedForeground = false;
 
         std::array<double, kRecentCapacity> g_recentFrames{};
@@ -333,6 +354,8 @@ namespace PerformanceMonitor {
         std::array<float, GraphSampleCapacity> g_graph{};
         std::size_t g_graphCount = 0;
         std::size_t g_graphHead = 0;
+        std::uint64_t g_graphRevision = 0;
+        std::uint64_t g_snapshotGraphRevision = 0;
         double g_graphBucketSeconds = 0.0;
         float g_graphBucketMaximumMs = 0.0f;
 
@@ -395,6 +418,9 @@ namespace PerformanceMonitor {
             }
 
             bool Take(SystemSample& out, std::uint64_t& lastGeneration) {
+                // A new sample arrives once a second. Avoid a mutex operation
+                // on every other Present, including when the worker is asleep.
+                if (published_.load(std::memory_order_acquire) == lastGeneration) return false;
                 std::unique_lock lock(mutex_, std::try_to_lock);
                 if (!lock.owns_lock() || sample_.generation == lastGeneration) return false;
                 out = sample_;
@@ -432,7 +458,7 @@ namespace PerformanceMonitor {
                     FILETIME user{};
                     if (GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) {
                         const std::uint64_t processTime = FileTimeValue(kernel) + FileTimeValue(user);
-                        if (hasCpuSample) {
+                        if (hasCpuSample && processTime >= lastProcessTime) {
                             const double wall100ns = std::chrono::duration<double>(now - lastCpuWall).count() * 10000000.0;
                             if (wall100ns > 0.0) {
                                 const double raw = static_cast<double>(processTime - lastProcessTime) / wall100ns * 100.0 / processorCount;
@@ -471,7 +497,7 @@ namespace PerformanceMonitor {
                         sample_.vramUsageMb = vramUsageMb;
                         sample_.vramBudgetMb = vramBudgetMb;
                     }
-                    ++sample_.generation;
+                    published_.store(++sample_.generation, std::memory_order_release);
                     wake_.wait_for(lock, stop, kSystemRefresh, [this] { return !active_ || resetCpu_; });
                 }
             }
@@ -482,6 +508,7 @@ namespace PerformanceMonitor {
             bool resetCpu_ = false;
             Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_;
             SystemSample sample_;
+            std::atomic<std::uint64_t> published_{0};
             std::jthread thread_; // Last: joins before members above are destroyed.
         };
 
@@ -544,6 +571,7 @@ namespace PerformanceMonitor {
             g_graph[g_graphHead] = g_graphBucketMaximumMs;
             g_graphHead = (g_graphHead + 1) % GraphSampleCapacity;
             g_graphCount = std::min(g_graphCount + 1, GraphSampleCapacity);
+            ++g_graphRevision;
             g_graphBucketSeconds -= kGraphBucketSeconds;
             g_graphBucketMaximumMs = 0.0f;
         }
@@ -580,13 +608,14 @@ namespace PerformanceMonitor {
             if (seconds * 1000.0 > 33.333) AddEvent(MatchHistory::EventKind::Hitch, static_cast<float>(seconds * 1000.0));
         }
 
-        void HoldFrame(const Clock::time_point now, const double seconds) {
+        void HoldFrame(const Tick now, const double seconds) {
             g_heldFrames.push_back({now, seconds});
             g_heldSeconds += seconds;
         }
 
-        void CountHeldFrames(const Clock::time_point now) {
-            while (!g_heldFrames.empty() && now - g_heldFrames.front().presentedAt >= kHoldBeforeCounting) {
+        void CountHeldFrames(const Tick now) {
+            const Tick holdTicks = TicksForMilliseconds(kHoldBeforeCountingMs);
+            while (!g_heldFrames.empty() && now - g_heldFrames.front().presentedAt >= holdTicks) {
                 const double seconds = g_heldFrames.front().seconds;
                 g_heldFrames.pop_front();
                 g_heldSeconds = g_heldFrames.empty() ? 0.0 : g_heldSeconds - seconds;
@@ -601,12 +630,14 @@ namespace PerformanceMonitor {
 
         void ResetMatchSamples() {
             g_matchFrames.Reset();
+            g_pinnedSamples = g_foregroundSamples = 0;
             g_matchPing.Reset();
             ResetRecentFrames();
             g_highestShownFps = 0.0;
             g_graph.fill(0.0f);
             g_graphCount = 0;
             g_graphHead = 0;
+            ++g_graphRevision;
             g_graphBucketSeconds = 0.0;
             g_graphBucketMaximumMs = 0.0f;
             g_timelineBucket = {};
@@ -618,6 +649,7 @@ namespace PerformanceMonitor {
         }
 
         void ResetMatchSnapshot() {
+            ++g_snapshot.revision;
             g_snapshot.currentFps = 0.0;
             g_snapshot.rollingTenSecondAverageFps = 0.0;
             g_snapshot.frameTimeMs = 0.0;
@@ -645,6 +677,7 @@ namespace PerformanceMonitor {
             g_snapshot.graphSamples.fill(0.0f);
             g_snapshot.graphCount = 0;
             g_snapshot.graphHead = 0;
+            g_snapshotGraphRevision = g_graphRevision;
         }
 
         // Frames, ping, and the memory peaks start over. The match and its
@@ -654,13 +687,13 @@ namespace PerformanceMonitor {
             ResetMatchSnapshot();
             g_peakWorkingSetMb = g_workingSetMb;
             g_peakVramUsageMb = g_vramUsageMb;
-            g_lastDerivedRefresh = {};
+            g_lastDerivedRefresh = 0;
             g_matchBoostProfile = PerformanceProduct::state.boostProfile;
             g_matchBoost = PerformanceProduct::state.boost;
             g_lastSeenBoostProfile = g_matchBoostProfile;
             g_lastSeenBoost = g_matchBoost;
             g_matchBoostChanged = false;
-            SlowFrameWatch::Restart();
+            if (!Proton::Active()) SlowFrameWatch::Restart();
         }
 
         // Hands the match's statistics to the history. Matches too short to
@@ -676,6 +709,8 @@ namespace PerformanceMonitor {
             record.seconds = g_matchFrames.totalSeconds;
             record.matchSeconds = g_lastMatchSeconds;
             record.frames = g_matchFrames.frameCount;
+            record.pinnedSamples = g_pinnedSamples;
+            record.foregroundSamples = g_foregroundSamples;
             record.averageFps = g_matchFrames.frameCount / g_matchFrames.totalSeconds;
             record.highestFps = g_highestShownFps;
             record.onePercentLow = g_matchFrames.LowFps(0.01);
@@ -695,7 +730,7 @@ namespace PerformanceMonitor {
             record.boostProfile = g_matchBoostProfile;
             record.boost = g_matchBoost;
             record.boostChanged = g_matchBoostChanged || PerformanceProduct::state.boost != g_matchBoost || PerformanceProduct::state.boostProfile != g_matchBoostProfile;
-            record.slowFrames = SlowFrameWatch::Collect();
+            if (!Proton::Active()) record.slowFrames = SlowFrameWatch::Collect();
             // A last stretch of at least half a bucket still counts.
             if (g_timelineBucket.seconds >= MatchHistory::TimelineBucketSeconds * 0.5) PushTimelineBucket();
             MatchHistory::Timeline timeline;
@@ -706,7 +741,7 @@ namespace PerformanceMonitor {
             MatchHistory::Queue(std::move(record), std::move(timeline));
         }
 
-        void BeginMatch(const GameTelemetry& game, Clock::time_point now) {
+        void BeginMatch(const GameTelemetry& game, const Tick now) {
             g_matchActive = true;
             g_matchIdentity = game.matchIdentity;
             g_lastMatchSeconds = game.matchSeconds;
@@ -715,13 +750,13 @@ namespace PerformanceMonitor {
             g_matchChampion = game.champion;
             g_matchShootingRange = game.shootingRange;
             g_appliedRespawns = game.respawns;
-            g_backgroundSince = {};
-            g_countFrom = now + kLoadInSettle;
+            g_backgroundSince = 0;
+            g_countFrom = now + TicksForMilliseconds(kLoadInSettleMs);
             g_roundOver = game.roundOver;
             RestartStatistics();
             g_processCpuPercent = 0.0;
-            g_lastSystemRefresh = {};
-            g_lastPingRefresh = now - kPingRefresh;
+            g_lastSystemRefresh = 0;
+            g_lastPingRefresh = now - TicksForMilliseconds(kPingRefreshMs);
             g_systemSampler.SetActive(true, true);
         }
 
@@ -733,10 +768,10 @@ namespace PerformanceMonitor {
             ResetMatchSnapshot();
             g_peakWorkingSetMb = 0.0;
             g_peakVramUsageMb = 0.0;
-            g_lastDerivedRefresh = {};
+            g_lastDerivedRefresh = 0;
         }
 
-        void ApplyGameTelemetry(const GameTelemetry& game, Clock::time_point now) {
+        void ApplyGameTelemetry(const GameTelemetry& game, const Tick now) {
             const bool restarted = game.matchActive && g_matchActive && (game.matchIdentity != g_matchIdentity || game.matchSeconds + 5 < g_lastMatchSeconds);
             if (game.matchActive && (!g_matchActive || restarted)) {
                 if (restarted) FinishMatchRecord(false);
@@ -757,17 +792,17 @@ namespace PerformanceMonitor {
                     AddEvent(MatchHistory::EventKind::Respawn, 0.0f);
                 // The frames just before a round is decided carry its stall.
                 if (game.roundOver && !g_roundOver) DropHeldFrames();
-                if (!game.roundOver && g_roundOver) g_countFrom = std::max(g_countFrom, now + kResumeSettle);
+                if (!game.roundOver && g_roundOver) g_countFrom = std::max(g_countFrom, now + TicksForMilliseconds(kResumeSettleMs));
                 g_roundOver = game.roundOver;
             }
 
-            if (g_matchActive && now - g_lastPingRefresh >= kPingRefresh) {
+            if (g_matchActive && now - g_lastPingRefresh >= TicksForMilliseconds(kPingRefreshMs)) {
                 g_matchPing.Add(game.pingMs);
                 g_lastPingRefresh = now;
             }
         }
 
-        void ApplyPendingGameTelemetry(Clock::time_point now) {
+        void ApplyPendingGameTelemetry(const Tick now) {
             const std::uint64_t generation = g_gameTelemetryGeneration.load(std::memory_order_acquire);
             if (generation == g_appliedGameTelemetryGeneration) return;
 
@@ -873,7 +908,7 @@ namespace PerformanceMonitor {
             UpdateAdapter(frame.graphics);
         }
 
-        void UpdateSystemStatistics(const ProductPresentFrame& frame, Clock::time_point now) {
+        void UpdateSystemStatistics(const ProductPresentFrame& frame, const Tick now) {
             if (!g_matchActive || !frame.graphics.device) return;
 
             SystemSample sample;
@@ -887,7 +922,7 @@ namespace PerformanceMonitor {
                 g_peakVramUsageMb = std::max(g_peakVramUsageMb, g_vramUsageMb);
             }
 
-            if (g_lastSystemRefresh.time_since_epoch().count() != 0 && now - g_lastSystemRefresh < kSystemRefresh) {
+            if (g_lastSystemRefresh != 0 && now - g_lastSystemRefresh < TicksForMilliseconds(kSystemRefreshMs)) {
                 return;
             }
             g_lastSystemRefresh = now;
@@ -898,16 +933,21 @@ namespace PerformanceMonitor {
             UpdateDynamicDisplayStatistics(frame);
         }
 
-        void UpdateSnapshot(Clock::time_point now, double frameSeconds, bool foreground) {
+        void UpdateSnapshot(const Tick now, double frameSeconds, bool foreground) {
             g_snapshot.matchActive = g_matchActive;
             g_snapshot.foreground = foreground;
 
             if (!g_matchActive) return;
 
-            const auto displayRefresh = std::chrono::milliseconds(std::clamp(PerformanceProduct::state.updateIntervalMs, 50, 2000));
-            const bool refreshDerived = g_lastDerivedRefresh.time_since_epoch().count() == 0 || now - g_lastDerivedRefresh >= displayRefresh;
+            const Tick displayRefresh = TicksForMilliseconds(std::clamp(PerformanceProduct::state.updateIntervalMs, 50, 2000));
+            const bool refreshDerived = g_lastDerivedRefresh == 0 || now - g_lastDerivedRefresh >= displayRefresh;
 
             if (refreshDerived) {
+                ++g_snapshot.revision;
+                if (Proton::Active() && foreground && !g_roundOver && now >= g_countFrom) {
+                    ++g_foregroundSamples;
+                    if (ProtonAffinity::CurrentStatus() == ProtonAffinity::Status::Active) ++g_pinnedSamples;
+                }
                 if (frameSeconds > 0.0) {
                     g_snapshot.frameTimeMs = frameSeconds * 1000.0;
                 }
@@ -950,16 +990,17 @@ namespace PerformanceMonitor {
                 g_snapshot.vramUsageMb = g_vramUsageMb;
                 g_snapshot.vramBudgetMb = g_vramBudgetMb;
                 g_snapshot.peakVramUsageMb = g_peakVramUsageMb;
-                g_snapshot.gpuName = g_gpuName;
+                if (g_snapshot.gpuName != g_gpuName) g_snapshot.gpuName = g_gpuName;
                 g_snapshot.displayWidth = g_displayWidth;
                 g_snapshot.displayHeight = g_displayHeight;
                 g_snapshot.refreshRateHz = DisplayRate::Hertz();
                 g_snapshot.presentSyncInterval = g_presentSyncInterval;
                 g_snapshot.exclusiveFullscreen = g_exclusiveFullscreen;
-                if (PerformanceProduct::state.showGraph && PerformanceProduct::state.layout == PerformanceProduct::Layout::Expanded) {
+                if (PerformanceProduct::state.showGraph && PerformanceProduct::state.layout == PerformanceProduct::Layout::Expanded && g_snapshotGraphRevision != g_graphRevision) {
                     g_snapshot.graphSamples = g_graph;
                     g_snapshot.graphCount = g_graphCount;
                     g_snapshot.graphHead = g_graphHead;
+                    g_snapshotGraphRevision = g_graphRevision;
                 }
                 if (PerformanceProduct::state.boost != g_lastSeenBoost || PerformanceProduct::state.boostProfile != g_lastSeenBoostProfile) {
                     g_lastSeenBoost = PerformanceProduct::state.boost;
@@ -1132,7 +1173,9 @@ namespace PerformanceMonitor {
         }
     } // namespace
 
-    void CaptureGameTelemetry() {
+    void CaptureGameTelemetry(const bool foreground) {
+        // The shared overlay already checked focus on the game thread.
+        if (Proton::Active() && foreground != g_hostForeground.load(std::memory_order_relaxed)) g_hostForeground.store(foreground, std::memory_order_relaxed);
         static ULONGLONG lastCapture = 0;
         const ULONGLONG now = GetTickCount64();
         if (lastCapture != 0 && now - lastCapture < 100) return;
@@ -1178,22 +1221,24 @@ namespace PerformanceMonitor {
     }
 
     void OnPresent(const ProductPresentFrame& frame) {
-        const Clock::time_point now = Clock::now();
+        const Tick now = FastClock::Ticks();
         g_presentSyncInterval = frame.syncInterval;
 
         double frameSeconds = 0.0;
         if (g_hasPresentTimestamp) {
-            frameSeconds = std::chrono::duration<double>(now - g_lastPresent).count();
+            frameSeconds = TicksToSeconds(now - g_lastPresent);
         }
         g_lastPresent = now;
         g_hasPresentTimestamp = true;
 
         ApplyPendingGameTelemetry(now);
-        if (g_restartRequested.exchange(false, std::memory_order_relaxed) && g_matchActive) RestartStatistics();
+        if (g_restartRequested.load(std::memory_order_relaxed) && g_restartRequested.exchange(false, std::memory_order_relaxed) && g_matchActive) RestartStatistics();
 
-        if (g_nextForegroundCheck.time_since_epoch().count() == 0 || now >= g_nextForegroundCheck) {
+        if (Proton::Active()) {
+            g_cachedForeground = g_hostForeground.load(std::memory_order_relaxed);
+        } else if (g_nextForegroundCheck == 0 || now >= g_nextForegroundCheck) {
             g_cachedForeground = HookRuntime::window && GetForegroundWindow() == HookRuntime::window;
-            g_nextForegroundCheck = now + std::chrono::milliseconds(50);
+            g_nextForegroundCheck = now + TicksForMilliseconds(kForegroundCheckMs);
         }
         const bool foreground = g_cachedForeground;
         if (!foreground && g_wasForeground) {
@@ -1205,10 +1250,10 @@ namespace PerformanceMonitor {
             DropHeldFrames();
         }
         if (foreground && !g_wasForeground) {
-            g_countFrom = std::max(g_countFrom, now + kResumeSettle);
-            if (g_matchActive && g_backgroundSince.time_since_epoch().count() != 0) {
-                AddEvent(MatchHistory::EventKind::Background, static_cast<float>(std::chrono::duration<double>(now - g_backgroundSince).count()));
-                g_backgroundSince = {};
+            g_countFrom = std::max(g_countFrom, now + TicksForMilliseconds(kResumeSettleMs));
+            if (g_matchActive && g_backgroundSince != 0) {
+                AddEvent(MatchHistory::EventKind::Background, static_cast<float>(TicksToSeconds(now - g_backgroundSince)));
+                g_backgroundSince = 0;
             }
         }
         const bool validFrame = foreground && g_wasForeground && frameSeconds >= kMinimumFrameSeconds && frameSeconds <= kMaximumFrameSeconds;
@@ -1232,7 +1277,7 @@ namespace PerformanceMonitor {
     }
 
     void OnResize() {
-        g_lastSystemRefresh = {};
+        g_lastSystemRefresh = 0;
         g_displayMetadataDirty = true;
     }
 

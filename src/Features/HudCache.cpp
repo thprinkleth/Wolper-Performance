@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 #include "src/Platform/ModuleScanner.h"
 #include "src/Platform/RelativeAddress.h"
 
@@ -164,17 +165,11 @@ float4 main(float4 position : SV_Position) : SV_Target {
     std::atomic<Pass*> g_pass{nullptr};
 
     LONGLONG Now() {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return now.QuadPart;
+        return FastClock::Ticks();
     }
 
     LONGLONG DirectTicks() {
-        static const LONGLONG ticks = [] {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            return static_cast<LONGLONG>(static_cast<double>(frequency.QuadPart) * kDirectSeconds);
-        }();
+        static const LONGLONG ticks = static_cast<LONGLONG>(static_cast<double>(FastClock::Frequency()) * kDirectSeconds);
         return ticks;
     }
 

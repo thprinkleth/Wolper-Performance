@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 #include "src/Platform/ModuleScanner.h"
 
 namespace {
@@ -59,17 +60,11 @@ namespace {
     }
 
     std::int64_t Now() {
-        LARGE_INTEGER ticks{};
-        QueryPerformanceCounter(&ticks);
-        return ticks.QuadPart;
+        return FastClock::Ticks();
     }
 
     std::int64_t TimeoutTicks() {
-        static const std::int64_t ticks = [] {
-            LARGE_INTEGER freq{};
-            QueryPerformanceFrequency(&freq);
-            return static_cast<std::int64_t>(static_cast<double>(freq.QuadPart) * kTimeoutSeconds);
-        }();
+        static const std::int64_t ticks = static_cast<std::int64_t>(static_cast<double>(FastClock::Frequency()) * kTimeoutSeconds);
         return ticks;
     }
 

@@ -7,6 +7,7 @@
 
 #include "SDK.hpp"
 #include "src/Game/GameContext.h"
+#include "FastClock.h"
 
 namespace {
     using GarbageCollection::Status;
@@ -56,14 +57,7 @@ namespace {
     SmartTiming g_smart;
 
     double Seconds() {
-        static const double perTick = [] {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            return 1.0 / static_cast<double>(frequency.QuadPart);
-        }();
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        return static_cast<double>(now.QuadPart) * perTick;
+        return FastClock::Seconds();
     }
 
     void Restore() {

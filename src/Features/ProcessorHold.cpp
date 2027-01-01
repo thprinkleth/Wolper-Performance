@@ -6,6 +6,7 @@
 
 #include "DedicatedCore.h"
 #include "src/Hooks/DetourTransaction.h"
+#include "FastClock.h"
 
 namespace {
     using ProcessorHold::Status;
@@ -39,12 +40,13 @@ namespace {
     };
     thread_local YieldLoop t_loop;
 
-    LONGLONG TicksPerMicrosecond() {
-        static const LONGLONG ticks = [] {
-            LARGE_INTEGER frequency;
-            QueryPerformanceFrequency(&frequency);
-            return (std::max)(frequency.QuadPart / 1000000, 1ll);
-        }();
+    LONGLONG LoopGapTicks() {
+        static const LONGLONG ticks = (std::max)(static_cast<LONGLONG>(FastClock::Frequency() * kLoopGapMicroseconds / 1'000'000), 1ll);
+        return ticks;
+    }
+
+    LONGLONG LoopTicks() {
+        static const LONGLONG ticks = (std::max)(static_cast<LONGLONG>(FastClock::Frequency() * kLoopMicroseconds / 1'000'000), 1ll);
         return ticks;
     }
 
@@ -52,13 +54,12 @@ namespace {
     bool KeepsProcessor() {
         const DWORD thread = GetCurrentThreadId();
         if (thread != DedicatedCore::GameThread() && thread != DedicatedCore::RenderThread()) return false;
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
+        const LONGLONG now = FastClock::Ticks();
         YieldLoop& loop = t_loop;
-        if (now.QuadPart - loop.last > kLoopGapMicroseconds * TicksPerMicrosecond()) loop.began = now.QuadPart;
-        loop.last = now.QuadPart;
-        if (now.QuadPart - loop.began <= kLoopMicroseconds * TicksPerMicrosecond()) return true;
-        loop.began = now.QuadPart;
+        if (now - loop.last > LoopGapTicks()) loop.began = now;
+        loop.last = now;
+        if (now - loop.began <= LoopTicks()) return true;
+        loop.began = now;
         return false;
     }
 
