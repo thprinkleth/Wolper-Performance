@@ -55,7 +55,7 @@ set(WOLPER_PERFORMANCE_COMPOSITION_SOURCE
 wolper_add_product(
     TARGET WolperPerformance OUTPUT WolperPerformance
     SETTINGS_FILE "performance.json" MENU_ID "WolperPerformanceMenu"
-    VERSION 6.0.0
+    VERSION 6.0.1-postrelease
     PRODUCT_BIT 3 TAB 5
     PACKAGE WOLPER-PERFORMANCE.tempest ALL_IN_ONE PUBLIC
     COMPOSITION_SOURCE "${WOLPER_PERFORMANCE_COMPOSITION_SOURCE}"
